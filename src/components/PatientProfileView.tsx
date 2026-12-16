@@ -1,0 +1,511 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  CalendarPlus,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  Mail,
+  Pencil,
+  Phone,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import { Appointment, CheckInSubmission, Patient } from '../types';
+import { StatusIndicator } from './StatusIndicator';
+
+interface PatientProfileViewProps {
+  patient: Patient;
+  allPatients: Patient[];
+  appointments: Appointment[];
+  checkIns: CheckInSubmission[];
+  onBackToList: () => void;
+  onSelectPatient: (patientId: string) => void;
+  onEditPatient: (patient: Patient) => void;
+  onDeletePatient: (patient: Patient) => void;
+  onAddNote: (
+    patientId: string,
+    category: 'Coordination' | 'Scheduling' | 'Administrative',
+    text: string
+  ) => void;
+  onScheduleForPatient: (patientId: string) => void;
+  onCompleteAppointment: (appointmentId: string) => void;
+  onEditAppointment: (appointment: Appointment) => void;
+  onDeleteAppointment: (appointment: Appointment) => void;
+  onMarkCheckInReviewed: (checkInId: string) => void;
+}
+
+export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
+  patient,
+  allPatients,
+  appointments,
+  checkIns,
+  onBackToList,
+  onSelectPatient,
+  onEditPatient,
+  onDeletePatient,
+  onAddNote,
+  onScheduleForPatient,
+  onCompleteAppointment,
+  onEditAppointment,
+  onDeleteAppointment,
+  onMarkCheckInReviewed,
+}) => {
+  const [noteText, setNoteText] = useState('');
+  const [noteError, setNoteError] = useState('');
+  const [noteCategory, setNoteCategory] = useState<
+    'Coordination' | 'Scheduling' | 'Administrative'
+  >('Coordination');
+
+  const patientAppointments = appointments
+    .filter((a) => a.patientId === patient.id)
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  const upcomingAppointments = patientAppointments.filter(
+    (a) => a.status === 'Scheduled' || a.status === 'Overdue'
+  );
+  const pastAppointments = patientAppointments.filter(
+    (a) => a.status === 'Completed' || a.status === 'Cancelled'
+  );
+
+  const patientCheckIns = checkIns.filter((c) => c.patientId === patient.id);
+
+  // Build unified chronological follow-up timeline
+  const timelineEvents = [
+    ...patientAppointments.map((a) => ({
+      id: `tl-${a.id}`,
+      date: a.date,
+      title: `${a.type} (${a.status})`,
+      detail: `${a.time} · ${a.doctorName} · Repeat: ${a.repeatFrequency}`,
+      kind: 'Appointment',
+    })),
+    ...patientCheckIns.map((c) => ({
+      id: `tl-${c.id}`,
+      date: c.submittedAt.split(' ')[0],
+      title: `Patient Check-In Submitted (${c.reviewStatus})`,
+      detail: `Status: ${c.feeling} · Tasks: ${c.completedCareTasks}`,
+      kind: 'Check-In',
+    })),
+    ...patient.clinicNotes.map((n) => ({
+      id: `tl-${n.id}`,
+      date: n.createdAt,
+      title: `${n.category} Note by ${n.author}`,
+      detail: n.text,
+      kind: 'Note',
+    })),
+  ].sort((a, b) => b.date.localeCompare(a.date));
+
+  const handleNoteSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteText.trim()) {
+      setNoteError('Please enter a coordination note before saving.');
+      return;
+    }
+    setNoteError('');
+    onAddNote(patient.id, noteCategory, noteText.trim());
+    setNoteText('');
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Profile Navigation & Patient Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBackToList}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>All Patients</span>
+          </button>
+
+          <select
+            value={patient.id}
+            onChange={(e) => onSelectPatient(e.target.value)}
+            aria-label="Switch sample patient profile"
+            className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+          >
+            {allPatients.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.id} — {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onEditPatient(patient)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>Edit Patient</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onDeletePatient(patient)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 transition-colors whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onScheduleForPatient(patient.id)}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-navy-900 rounded-lg hover:bg-navy-800 transition-colors whitespace-nowrap"
+          >
+            <CalendarPlus className="w-4 h-4" />
+            <span>Schedule Follow-Up</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Basic Patient Summary Header Card */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6">
+        <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 pb-5 border-b border-slate-100">
+          <div>
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-xl font-bold text-slate-900">{patient.name}</h2>
+              <StatusIndicator status={patient.status} />
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span className="font-mono tabular-nums text-slate-700">{patient.id}</span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">Age {patient.age}</span>
+              <span aria-hidden="true">·</span>
+              <span>{patient.careCategory}</span>
+              <span aria-hidden="true">·</span>
+              <span>Sample Record</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+              <Phone className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+              {patient.phone}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+              {patient.email}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-5">
+          <div>
+            <div className="text-xs text-slate-500">Assigned Doctor</div>
+            <div className="text-sm font-semibold text-slate-900 mt-0.5">
+              {patient.assignedDoctorName}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs text-slate-500">Last Appointment</div>
+            <div className="text-sm font-mono tabular-nums font-medium text-slate-900 mt-0.5">
+              {patient.lastAppointment}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs text-slate-500">Next Follow-Up</div>
+            <div className="text-sm font-mono tabular-nums font-medium text-teal-700 mt-0.5">
+              {patient.nextFollowUp ?? 'Not scheduled'}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs text-slate-500">Preferred Outreach</div>
+            <div className="text-sm font-medium text-slate-900 mt-0.5">
+              {patient.preferredChannel}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content Grid */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Left Column: Upcoming & History + Check-Ins */}
+        <div className="xl:col-span-7 space-y-6">
+          {/* Upcoming Follow-Ups */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Upcoming &amp; Active Follow-Ups ({upcomingAppointments.length})
+              </h3>
+            </div>
+            {upcomingAppointments.length === 0 ? (
+              <div className="p-5 text-xs text-slate-500">
+                No upcoming follow-ups scheduled for this patient.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {upcomingAppointments.map((apt) => (
+                  <div
+                    key={apt.id}
+                    className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-sm font-medium text-slate-900">{apt.type}</span>
+                        <StatusIndicator status={apt.status} />
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                        {apt.date} · {apt.time} · {apt.repeatFrequency} · Reminder:{' '}
+                        {apt.reminderStatus}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onCompleteAppointment(apt.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Complete</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onEditAppointment(apt)}
+                        className="p-1.5 text-slate-500 hover:text-navy-900 hover:bg-slate-100 rounded-md transition-colors"
+                        title="Edit Appointment"
+                        aria-label={`Edit appointment on ${apt.date}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteAppointment(apt)}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors"
+                        title="Delete Appointment"
+                        aria-label={`Delete appointment on ${apt.date}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Check-In History */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Patient-Submitted Check-In History ({patientCheckIns.length})
+              </h3>
+            </div>
+            {patientCheckIns.length === 0 ? (
+              <div className="p-5 text-xs text-slate-500">
+                No check-in questionnaires submitted yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {patientCheckIns.map((chk) => (
+                  <div key={chk.id} className="p-5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-xs font-mono tabular-nums text-slate-500">
+                          {chk.submittedAt}
+                        </span>
+                        <StatusIndicator status={chk.reviewStatus} />
+                      </div>
+                      {chk.reviewStatus === 'Awaiting Clinic Review' && (
+                        <button
+                          type="button"
+                          onClick={() => onMarkCheckInReviewed(chk.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-navy-900 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200/70 transition-colors whitespace-nowrap"
+                        >
+                          <ClipboardCheck className="w-3.5 h-3.5" />
+                          <span>Mark Reviewed</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-700 bg-slate-50 p-3 rounded-lg">
+                      <div>
+                        <span className="text-slate-500 block">Well-being</span>
+                        <span className="font-medium">{chk.feeling}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Care Tasks</span>
+                        <span className="font-medium">{chk.completedCareTasks}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Contact Requested</span>
+                        <span className="font-medium">
+                          {chk.contactRequested ? chk.preferredContactMethod : 'No'}
+                        </span>
+                      </div>
+                    </div>
+                    {chk.concernsForDoctor && (
+                      <p className="text-xs text-slate-700 leading-relaxed">
+                        <span className="font-medium text-slate-900">Patient Note: </span>
+                        {chk.concernsForDoctor}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Appointment History */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Completed &amp; Past Appointment History ({pastAppointments.length})
+              </h3>
+            </div>
+            {pastAppointments.length === 0 ? (
+              <div className="p-5 text-xs text-slate-500">
+                No completed appointment records in current view.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {pastAppointments.map((apt) => (
+                  <div
+                    key={apt.id}
+                    className="px-5 py-3 flex items-center justify-between gap-4 text-xs"
+                  >
+                    <div>
+                      <span className="font-medium text-slate-900">{apt.type}</span>
+                      <div className="text-slate-500 mt-0.5 font-mono tabular-nums">
+                        {apt.date} · {apt.time} · {apt.doctorName}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <StatusIndicator status={apt.status} />
+                      <button
+                        type="button"
+                        onClick={() => onEditAppointment(apt)}
+                        className="p-1 text-slate-400 hover:text-navy-900 rounded"
+                        title="Edit Appointment"
+                        aria-label={`Edit appointment on ${apt.date}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteAppointment(apt)}
+                        className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                        title="Delete Appointment"
+                        aria-label={`Delete appointment on ${apt.date}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Clinician Notes & Follow-Up Timeline */}
+        <div className="xl:col-span-5 space-y-6">
+          {/* Clinician Notes */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center gap-2">
+              <FileText className="w-4 h-4 text-slate-400" aria-hidden="true" />
+              <h3 className="text-sm font-semibold text-slate-900">
+                Clinician Coordination Notes
+              </h3>
+            </div>
+
+            <form onSubmit={handleNoteSubmit} noValidate className="p-5 border-b border-slate-100 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-slate-700">
+                  Add Coordination Note
+                </label>
+                <select
+                  value={noteCategory}
+                  onChange={(e) =>
+                    setNoteCategory(
+                      e.target.value as 'Coordination' | 'Scheduling' | 'Administrative'
+                    )
+                  }
+                  className="px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white text-slate-700"
+                >
+                  <option value="Coordination">Coordination</option>
+                  <option value="Scheduling">Scheduling</option>
+                  <option value="Administrative">Administrative</option>
+                </select>
+              </div>
+              <textarea
+                rows={3}
+                maxLength={1000}
+                value={noteText}
+                onChange={(e) => {
+                  setNoteText(e.target.value);
+                  if (noteError) setNoteError('');
+                }}
+                placeholder="Record scheduling preferences, outreach outcomes, or visit prep reminders (non-diagnostic)..."
+                className={`w-full px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 ${
+                  noteError ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                }`}
+              />
+              {noteError && (
+                <p className="text-[11px] text-rose-600">{noteError}</p>
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Save Note</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+              {patient.clinicNotes.map((note) => (
+                <div key={note.id} className="px-5 py-3.5">
+                  <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                    <span className="font-medium text-slate-800">
+                      {note.author} · {note.category}
+                    </span>
+                    <span className="font-mono tabular-nums">{note.createdAt}</span>
+                  </div>
+                  <p className="text-xs text-slate-700 leading-relaxed">{note.text}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Follow-Up Timeline */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-slate-900">Follow-Up Timeline</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Chronological care coordination log
+              </p>
+            </div>
+            <div className="p-5 space-y-4">
+              {timelineEvents.map((ev, index) => (
+                <div key={ev.id} className="flex gap-3">
+                  <div className="flex flex-col items-center">
+                    <div className="w-2 h-2 rounded-full bg-teal-600 mt-1.5 shrink-0" />
+                    {index < timelineEvents.length - 1 && (
+                      <div className="w-px flex-1 bg-slate-200 my-1" />
+                    )}
+                  </div>
+                  <div className="pb-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-mono tabular-nums text-slate-500">{ev.date}</span>
+                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span className="font-medium text-slate-700">{ev.kind}</span>
+                    </div>
+                    <div className="text-xs font-semibold text-slate-900 mt-0.5">
+                      {ev.title}
+                    </div>
+                    <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{ev.detail}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

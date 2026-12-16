@@ -1,0 +1,897 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated doctor or clinic staff user profile with assigned clinic ID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["clinician", "staff"]
+        },
+        "specialty": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "clinicId", "role", "specialty", "createdAt", "updatedAt"]
+    },
+    "Clinic": {
+      "title": "Clinic",
+      "description": "Clinic workspace metadata, settings, physician roster, and configurable check-in questionnaire.",
+      "type": "object",
+      "properties": {
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "clinicLocation": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "clinicPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "primaryDoctor": {
+          "type": "object",
+          "description": "Primary clinician display details"
+        },
+        "staffDoctors": {
+          "type": "array",
+          "description": "Bounded list of clinic physicians (max 15)"
+        },
+        "notifications": {
+          "type": "object",
+          "description": "Notification preference booleans"
+        },
+        "questionnaire": {
+          "type": "array",
+          "description": "Bounded list of configurable check-in questions (max 15)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "clinicId",
+        "ownerUid",
+        "clinicName",
+        "clinicLocation",
+        "clinicPhone",
+        "primaryDoctor",
+        "staffDoctors",
+        "notifications",
+        "questionnaire",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClinicMember": {
+      "title": "ClinicMember",
+      "description": "Authorized clinic staff membership document used as the master gate for clinic data isolation.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["clinician", "staff"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "clinicId", "displayName", "role", "status", "joinedAt"]
+    },
+    "PatientRecord": {
+      "title": "PatientRecord",
+      "description": "Fictional sample diabetes clinic patient record scoped to a single clinic.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "age": {
+          "type": "integer"
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "careCategory": {
+          "type": "string",
+          "enum": [
+            "Type 2 Diabetes Care",
+            "Type 1 Diabetes Care",
+            "Gestational Care",
+            "Preventive Metabolic"
+          ]
+        },
+        "assignedDoctorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "assignedDoctorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "lastAppointment": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "nextFollowUp": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Upcoming",
+            "Completed",
+            "Overdue",
+            "Contact Requested",
+            "Awaiting Clinic Review"
+          ]
+        },
+        "preferredChannel": {
+          "type": "string",
+          "enum": ["Phone", "Portal", "SMS Reminder"]
+        },
+        "clinicNotes": {
+          "type": "array",
+          "description": "Bounded list of coordination notes (max 25)"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "clinicId",
+        "name",
+        "age",
+        "phone",
+        "email",
+        "careCategory",
+        "assignedDoctorId",
+        "assignedDoctorName",
+        "lastAppointment",
+        "status",
+        "preferredChannel",
+        "clinicNotes",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppointmentRecord": {
+      "title": "AppointmentRecord",
+      "description": "Clinic-scoped follow-up appointment record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "doctorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20
+        },
+        "time": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 20
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "Routine Follow-Up",
+            "A1C Lab Review",
+            "Care Plan Check-In",
+            "Annual Screening Coordination",
+            "Staff Phone Follow-Up"
+          ]
+        },
+        "repeatFrequency": {
+          "type": "string",
+          "enum": ["One-time", "Weekly", "Bi-weekly", "Monthly", "Quarterly"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Scheduled", "Completed", "Overdue", "Cancelled"]
+        },
+        "reminderStatus": {
+          "type": "string",
+          "enum": ["Scheduled", "Sent", "Pending", "Not Configured"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "clinicId",
+        "patientId",
+        "patientName",
+        "doctorName",
+        "date",
+        "time",
+        "type",
+        "repeatFrequency",
+        "status",
+        "reminderStatus",
+        "notes",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CheckInRecord": {
+      "title": "CheckInRecord",
+      "description": "Patient-submitted pre-visit check-in questionnaire record scoped to a clinic.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "submittedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "feeling": {
+          "type": "string",
+          "enum": ["Feeling well", "Minor concerns", "Needs staff check-in"]
+        },
+        "concernsForDoctor": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "completedCareTasks": {
+          "type": "string",
+          "enum": ["Yes, all tasks", "Partially completed", "Not yet"]
+        },
+        "contactRequested": {
+          "type": "boolean"
+        },
+        "preferredContactMethod": {
+          "type": "string",
+          "enum": ["Phone Call", "Clinic Portal Message", "No Contact Needed"]
+        },
+        "lastScheduledVisit": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "customAnswers": {
+          "type": "object"
+        },
+        "reviewStatus": {
+          "type": "string",
+          "enum": ["Awaiting Clinic Review", "Reviewed"]
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reviewedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "source": {
+          "type": "string",
+          "enum": ["staff-preview", "patient-portal"]
+        },
+        "invitationId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "appointmentId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "appointmentDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "doctorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "additionalNotes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "clinicId",
+        "patientId",
+        "patientName",
+        "submittedAt",
+        "feeling",
+        "concernsForDoctor",
+        "completedCareTasks",
+        "contactRequested",
+        "preferredContactMethod",
+        "lastScheduledVisit",
+        "customAnswers",
+        "reviewStatus",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortalPublicInvite": {
+      "title": "PortalPublicInvite",
+      "description": "Zero-PII capability-hash lookup document allowing an unauthenticated patient with the SHA-256 token hash to view approved non-sensitive appointment metadata.",
+      "type": "object",
+      "properties": {
+        "tokenHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "appointmentDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "doctorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "questionnaire": {
+          "type": "array",
+          "description": "Bounded list of up to 5 fixed clinician-approved non-diagnostic check-in questions"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Created", "Submitted", "Revoked"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "tokenHash",
+        "clinicId",
+        "clinicName",
+        "appointmentDate",
+        "doctorName",
+        "questionnaire",
+        "status",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortalInvitation": {
+      "title": "PortalInvitation",
+      "description": "Clinic-scoped check-in invitation storing only a SHA-256 token hash and private patient/appointment linkage.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "patientId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "appointmentId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "appointmentDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "appointmentTime": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 20
+        },
+        "doctorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "tokenHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Created", "Submitted", "Revoked"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "questionnaire": {
+          "type": "array",
+          "description": "Snapshotted clinician-approved fixed questions bound to this invitation"
+        },
+        "submittedAtLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "submissionId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "revokedAtLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "revokedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "revokedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "clinicId",
+        "clinicName",
+        "patientId",
+        "patientName",
+        "appointmentId",
+        "appointmentDate",
+        "appointmentTime",
+        "doctorName",
+        "tokenHash",
+        "status",
+        "expiresAt",
+        "createdAtLabel",
+        "createdByUid",
+        "createdByName",
+        "questionnaire",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortalSubmission": {
+      "title": "PortalSubmission",
+      "description": "Write-once sealed public patient portal submission dropbox with fixed validated questionnaire fields, zero identity fields, and terminal import lock.",
+      "type": "object",
+      "properties": {
+        "tokenHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "feeling": {
+          "type": "string",
+          "enum": ["Feeling well", "Minor concerns", "Needs staff check-in"]
+        },
+        "concernsForDoctor": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "completedCareTasks": {
+          "type": "string",
+          "enum": ["Yes, all tasks", "Partially completed", "Not yet"]
+        },
+        "contactRequested": {
+          "type": "boolean"
+        },
+        "preferredContactMethod": {
+          "type": "string",
+          "enum": ["Phone Call", "Clinic Portal Message", "No Contact Needed"]
+        },
+        "additionalNotes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "importStatus": {
+          "type": "string",
+          "enum": ["pending", "imported", "dismissed"]
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "importedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "importedCheckInId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "importedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "tokenHash",
+        "clinicId",
+        "feeling",
+        "concernsForDoctor",
+        "completedCareTasks",
+        "contactRequested",
+        "preferredContactMethod",
+        "additionalNotes",
+        "importStatus",
+        "submittedAt",
+        "createdAt"
+      ]
+    },
+    "PortalTokenIndex": {
+      "title": "PortalTokenIndex",
+      "description": "Deprecated lookup index locked with zero client access.",
+      "type": "object",
+      "properties": {
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invitationId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["clinicId", "invitationId", "createdAt"]
+    },
+    "ActivityRecord": {
+      "title": "ActivityRecord",
+      "description": "Clinic coordination audit activity entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestamp": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "type": {
+          "type": "string",
+          "enum": ["appointment", "check-in", "patient", "contact", "note"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "patientId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "clinicId", "timestamp", "type", "title", "detail", "createdByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated clinician/staff profile storing assigned clinicId (owner-only read/write)."
+    },
+    "/clinics/{clinicId}": {
+      "schema": { "$ref": "#/entities/Clinic" },
+      "description": "Clinic workspace document containing clinic metadata, primary doctor, and questionnaire settings."
+    },
+    "/clinics/{clinicId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/ClinicMember" },
+      "description": "Active clinic staff memberships used to enforce clinic-level access isolation."
+    },
+    "/clinics/{clinicId}/patients/{patientId}": {
+      "schema": { "$ref": "#/entities/PatientRecord" },
+      "description": "Fictional sample patient records belonging to a specific clinic."
+    },
+    "/clinics/{clinicId}/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/AppointmentRecord" },
+      "description": "Follow-up appointments belonging to a specific clinic."
+    },
+    "/clinics/{clinicId}/checkIns/{checkInId}": {
+      "schema": { "$ref": "#/entities/CheckInRecord" },
+      "description": "Patient pre-visit check-in submissions belonging to a specific clinic."
+    },
+    "/clinics/{clinicId}/portalInvitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/PortalInvitation" },
+      "description": "Clinic-scoped hashed patient portal check-in invitations synchronized atomically with /portalPublicInvites."
+    },
+    "/clinics/{clinicId}/portalSubmissions/{tokenHash}": {
+      "schema": { "$ref": "#/entities/PortalSubmission" },
+      "description": "Write-once sealed public dropbox for unauthenticated check-in submissions with fixed validated fields and terminal import lock."
+    },
+    "/clinics/{clinicId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityRecord" },
+      "description": "Clinic coordination activity feed items belonging to a specific clinic."
+    },
+    "/portalPublicInvites/{tokenHash}": {
+      "schema": { "$ref": "#/entities/PortalPublicInvite" },
+      "description": "Zero-PII capability-hash lookup document allowing single-doc public GET only while active, unexpired, and unsubmitted."
+    },
+    "/portalTokenIndex/{tokenHash}": {
+      "schema": { "$ref": "#/entities/PortalTokenIndex" },
+      "description": "Deprecated lookup index locked with zero client access."
+    }
+  }
+}

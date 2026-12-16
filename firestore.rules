@@ -1,0 +1,781 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Global Default-Deny Safety Net
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Helpers
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSha256Hex(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isClinicMember(clinicId) {
+      return isSignedIn()
+        && isValidId(clinicId)
+        && exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.status == 'active'
+        && get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.clinicId == clinicId;
+    }
+
+    function isClinicOwner(clinicId) {
+      return isClinicMember(clinicId)
+        && get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Nested Schema Helpers
+    // -------------------------------------------------------------------------
+    function isValidClinicNote(note) {
+      return note is map
+        && note.keys().hasAll(['id', 'author', 'createdAt', 'category', 'text'])
+        && note.keys().hasOnly(['id', 'author', 'createdAt', 'category', 'text'])
+        && note.id is string && note.id.size() >= 1 && note.id.size() <= 64
+        && note.author is string && note.author.size() >= 1 && note.author.size() <= 120
+        && note.createdAt is string && note.createdAt.size() >= 4 && note.createdAt.size() <= 20
+        && note.category in ['Coordination', 'Scheduling', 'Administrative']
+        && note.text is string && note.text.size() >= 1 && note.text.size() <= 1000;
+    }
+
+    function isValidStaffDoctor(doc) {
+      return doc is map
+        && doc.keys().hasAll(['id', 'name', 'role', 'specialty', 'email'])
+        && doc.keys().hasOnly(['id', 'name', 'role', 'specialty', 'email'])
+        && doc.id is string && doc.id.size() >= 1 && doc.id.size() <= 64
+        && doc.name is string && doc.name.size() >= 1 && doc.name.size() <= 120
+        && doc.role is string && doc.role.size() <= 120
+        && doc.specialty is string && doc.specialty.size() <= 160
+        && doc.email is string && doc.email.size() <= 160;
+    }
+
+    function isValidQuestion(q) {
+      return q is map
+        && q.keys().hasAll(['id', 'prompt', 'fieldKey', 'enabled', 'required'])
+        && q.keys().hasOnly(['id', 'prompt', 'fieldKey', 'enabled', 'required'])
+        && q.id is string && q.id.size() >= 1 && q.id.size() <= 64
+        && q.prompt is string && q.prompt.size() >= 1 && q.prompt.size() <= 300
+        && q.fieldKey in ['feeling', 'concernsForDoctor', 'completedCareTasks', 'contactRequested', 'lastScheduledVisit', 'additionalNotes', 'custom']
+        && q.enabled is bool
+        && q.required is bool;
+    }
+
+    function isValidPortalQuestionSnapshot(q) {
+      return q is map
+        && q.keys().hasAll(['id', 'prompt', 'fieldKey', 'required'])
+        && q.keys().hasOnly(['id', 'prompt', 'fieldKey', 'required'])
+        && q.id is string && q.id.size() >= 1 && q.id.size() <= 64
+        && q.prompt is string && q.prompt.size() >= 1 && q.prompt.size() <= 300
+        && q.fieldKey in ['feeling', 'concernsForDoctor', 'completedCareTasks', 'contactRequested', 'additionalNotes']
+        && q.required is bool;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'clinicId', 'role', 'specialty', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'clinicId', 'role', 'specialty', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isValidId(data.clinicId) && data.clinicId.size() >= 3 && data.clinicId.size() <= 64
+        && data.role in ['clinician', 'staff']
+        && data.specialty is string && data.specialty.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClinic(data, clinicId) {
+      return data.keys().hasAll([
+          'clinicId', 'ownerUid', 'clinicName', 'clinicLocation', 'clinicPhone',
+          'primaryDoctor', 'staffDoctors', 'notifications', 'questionnaire', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clinicId', 'ownerUid', 'clinicName', 'clinicLocation', 'clinicPhone',
+          'primaryDoctor', 'staffDoctors', 'notifications', 'questionnaire', 'createdAt', 'updatedAt'
+        ])
+        && data.clinicId == clinicId
+        && isValidId(data.clinicId) && data.clinicId.size() >= 3 && data.clinicId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
+        && data.clinicLocation is string && data.clinicLocation.size() <= 160
+        && data.clinicPhone is string && data.clinicPhone.size() <= 40
+        && data.primaryDoctor is map
+        && data.primaryDoctor.keys().hasAll(['id', 'name', 'role', 'specialty', 'email', 'avatarUrl'])
+        && data.primaryDoctor.keys().hasOnly(['id', 'name', 'role', 'specialty', 'email', 'avatarUrl'])
+        && data.primaryDoctor.id is string && data.primaryDoctor.id.size() >= 1 && data.primaryDoctor.id.size() <= 64
+        && data.primaryDoctor.name is string && data.primaryDoctor.name.size() >= 1 && data.primaryDoctor.name.size() <= 120
+        && data.primaryDoctor.role is string && data.primaryDoctor.role.size() <= 120
+        && data.primaryDoctor.specialty is string && data.primaryDoctor.specialty.size() <= 160
+        && data.primaryDoctor.email is string && data.primaryDoctor.email.size() <= 160
+        && data.primaryDoctor.avatarUrl is string && data.primaryDoctor.avatarUrl.size() <= 300
+        && data.staffDoctors is list && data.staffDoctors.size() >= 1 && data.staffDoctors.size() <= 15 && isValidStaffDoctor(data.staffDoctors[0])
+        && data.notifications is map
+        && data.notifications.keys().hasAll(['upcomingReminders', 'overdueAlerts', 'contactRequestPriority', 'checkInQueueDigest'])
+        && data.notifications.keys().hasOnly(['upcomingReminders', 'overdueAlerts', 'contactRequestPriority', 'checkInQueueDigest'])
+        && data.notifications.upcomingReminders is bool
+        && data.notifications.overdueAlerts is bool
+        && data.notifications.contactRequestPriority is bool
+        && data.notifications.checkInQueueDigest is bool
+        && data.questionnaire is list && data.questionnaire.size() >= 1 && data.questionnaire.size() <= 15 && isValidQuestion(data.questionnaire[0])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClinicMember(data, clinicId, memberId) {
+      return data.keys().hasAll(['uid', 'clinicId', 'displayName', 'role', 'status', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'clinicId', 'displayName', 'role', 'status', 'joinedAt'])
+        && data.uid == memberId
+        && isValidId(data.uid)
+        && data.clinicId == clinicId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['clinician', 'staff']
+        && data.status in ['active', 'revoked']
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidPatient(data, clinicId, patientId) {
+      return data.keys().hasAll([
+          'id', 'clinicId', 'name', 'age', 'phone', 'email', 'careCategory',
+          'assignedDoctorId', 'assignedDoctorName', 'lastAppointment', 'nextFollowUp',
+          'status', 'preferredChannel', 'clinicNotes', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'clinicId', 'name', 'age', 'phone', 'email', 'careCategory',
+          'assignedDoctorId', 'assignedDoctorName', 'lastAppointment', 'nextFollowUp',
+          'status', 'preferredChannel', 'clinicNotes', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id == patientId
+        && data.clinicId == clinicId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.age is int && data.age >= 1 && data.age <= 120
+        && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 40
+        && data.email is string && data.email.size() <= 160
+        && data.careCategory in ['Type 2 Diabetes Care', 'Type 1 Diabetes Care', 'Gestational Care', 'Preventive Metabolic']
+        && data.assignedDoctorId is string && data.assignedDoctorId.size() >= 1 && data.assignedDoctorId.size() <= 64
+        && data.assignedDoctorName is string && data.assignedDoctorName.size() >= 2 && data.assignedDoctorName.size() <= 120
+        && data.lastAppointment is string && data.lastAppointment.size() >= 4 && data.lastAppointment.size() <= 20
+        && (data.nextFollowUp == null || (data.nextFollowUp is string && data.nextFollowUp.size() <= 20))
+        && data.status in ['Upcoming', 'Completed', 'Overdue', 'Contact Requested', 'Awaiting Clinic Review']
+        && data.preferredChannel in ['Phone', 'Portal', 'SMS Reminder']
+        && data.clinicNotes is list && data.clinicNotes.size() <= 25 && (data.clinicNotes.size() == 0 || isValidClinicNote(data.clinicNotes[0]))
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppointment(data, clinicId, appointmentId) {
+      return data.keys().hasAll([
+          'id', 'clinicId', 'patientId', 'patientName', 'doctorName', 'date', 'time',
+          'type', 'repeatFrequency', 'status', 'reminderStatus', 'notes',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'clinicId', 'patientId', 'patientName', 'doctorName', 'date', 'time',
+          'type', 'repeatFrequency', 'status', 'reminderStatus', 'notes',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id == appointmentId
+        && data.clinicId == clinicId
+        && isValidId(data.patientId)
+        && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 120
+        && data.date is string && data.date.size() >= 8 && data.date.size() <= 20
+        && data.time is string && data.time.size() >= 3 && data.time.size() <= 20
+        && data.type in ['Routine Follow-Up', 'A1C Lab Review', 'Care Plan Check-In', 'Annual Screening Coordination', 'Staff Phone Follow-Up']
+        && data.repeatFrequency in ['One-time', 'Weekly', 'Bi-weekly', 'Monthly', 'Quarterly']
+        && data.status in ['Scheduled', 'Completed', 'Overdue', 'Cancelled']
+        && data.reminderStatus in ['Scheduled', 'Sent', 'Pending', 'Not Configured']
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCheckIn(data, clinicId, checkInId) {
+      return data.keys().hasAll([
+          'id', 'clinicId', 'patientId', 'patientName', 'submittedAt', 'feeling',
+          'concernsForDoctor', 'completedCareTasks', 'contactRequested', 'preferredContactMethod',
+          'lastScheduledVisit', 'customAnswers', 'reviewStatus', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'clinicId', 'patientId', 'patientName', 'submittedAt', 'feeling',
+          'concernsForDoctor', 'completedCareTasks', 'contactRequested', 'preferredContactMethod',
+          'lastScheduledVisit', 'customAnswers', 'reviewStatus', 'reviewedBy', 'reviewedAt',
+          'source', 'invitationId', 'appointmentId', 'appointmentDate', 'doctorName', 'additionalNotes',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id == checkInId
+        && data.clinicId == clinicId
+        && isValidId(data.patientId)
+        && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && data.submittedAt is string && data.submittedAt.size() >= 4 && data.submittedAt.size() <= 40
+        && data.feeling in ['Feeling well', 'Minor concerns', 'Needs staff check-in']
+        && data.concernsForDoctor is string && data.concernsForDoctor.size() <= 1000
+        && data.completedCareTasks in ['Yes, all tasks', 'Partially completed', 'Not yet']
+        && data.contactRequested is bool
+        && data.preferredContactMethod in ['Phone Call', 'Clinic Portal Message', 'No Contact Needed']
+        && data.lastScheduledVisit is string && data.lastScheduledVisit.size() <= 20
+        && data.customAnswers is map && data.customAnswers.size() <= 15
+        && data.reviewStatus in ['Awaiting Clinic Review', 'Reviewed']
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 120))
+        && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 40))
+        && (!('source' in data) || (data.source in ['staff-preview', 'patient-portal']))
+        && (!('invitationId' in data) || (data.invitationId is string && data.invitationId.size() <= 64))
+        && (!('appointmentId' in data) || (data.appointmentId is string && data.appointmentId.size() <= 64))
+        && (!('appointmentDate' in data) || (data.appointmentDate is string && data.appointmentDate.size() <= 20))
+        && (!('doctorName' in data) || (data.doctorName is string && data.doctorName.size() <= 120))
+        && (!('additionalNotes' in data) || (data.additionalNotes is string && data.additionalNotes.size() <= 500))
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data, clinicId, activityId) {
+      return data.keys().hasAll(['id', 'clinicId', 'timestamp', 'type', 'title', 'detail', 'createdByUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'clinicId', 'timestamp', 'type', 'title', 'detail', 'patientId', 'createdByUid', 'createdAt'])
+        && data.id == activityId
+        && data.clinicId == clinicId
+        && data.timestamp is string && data.timestamp.size() >= 4 && data.timestamp.size() <= 40
+        && data.type in ['appointment', 'check-in', 'patient', 'contact', 'note']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.detail is string && data.detail.size() <= 600
+        && (!('patientId' in data) || (data.patientId is string && data.patientId.size() <= 64))
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Patient Portal Validation Blueprints (Starter Tier Zero-PII Public Model)
+    // -------------------------------------------------------------------------
+    function isValidPortalPublicInvite(data, tokenHash) {
+      return data.keys().hasAll([
+          'tokenHash', 'clinicId', 'clinicName', 'appointmentDate',
+          'doctorName', 'questionnaire', 'status', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tokenHash', 'clinicId', 'clinicName', 'appointmentDate',
+          'doctorName', 'questionnaire', 'status', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidSha256Hex(data.tokenHash)
+        && data.tokenHash == tokenHash
+        && isValidId(data.clinicId) && data.clinicId.size() >= 3 && data.clinicId.size() <= 64
+        && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
+        && data.appointmentDate is string && data.appointmentDate.size() >= 8 && data.appointmentDate.size() <= 20
+        && data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 120
+        && data.questionnaire is list && data.questionnaire.size() >= 1 && data.questionnaire.size() <= 5
+        && isValidPortalQuestionSnapshot(data.questionnaire[0])
+        && data.status in ['Created', 'Submitted', 'Revoked']
+        && data.expiresAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortalInvitation(data, clinicId, invitationId) {
+      return data.keys().hasAll([
+          'id', 'clinicId', 'clinicName', 'patientId', 'patientName', 'appointmentId',
+          'appointmentDate', 'appointmentTime', 'doctorName', 'tokenHash', 'status',
+          'expiresAt', 'createdAtLabel', 'createdByUid', 'createdByName', 'questionnaire',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'clinicId', 'clinicName', 'patientId', 'patientName', 'appointmentId',
+          'appointmentDate', 'appointmentTime', 'doctorName', 'tokenHash', 'status',
+          'expiresAt', 'createdAtLabel', 'createdByUid', 'createdByName', 'questionnaire',
+          'submittedAtLabel', 'submissionId', 'revokedAtLabel', 'revokedByUid', 'revokedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == invitationId
+        && isValidId(data.clinicId) && data.clinicId == clinicId
+        && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
+        && isValidId(data.patientId)
+        && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && isValidId(data.appointmentId)
+        && data.appointmentDate is string && data.appointmentDate.size() >= 8 && data.appointmentDate.size() <= 20
+        && data.appointmentTime is string && data.appointmentTime.size() >= 3 && data.appointmentTime.size() <= 20
+        && data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 120
+        && isValidSha256Hex(data.tokenHash)
+        && data.status in ['Created', 'Submitted', 'Revoked']
+        && data.expiresAt is timestamp
+        && data.createdAtLabel is string && data.createdAtLabel.size() >= 4 && data.createdAtLabel.size() <= 40
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.questionnaire is list && data.questionnaire.size() >= 1 && data.questionnaire.size() <= 5
+        && isValidPortalQuestionSnapshot(data.questionnaire[0])
+        && (!('submittedAtLabel' in data) || (data.submittedAtLabel is string && data.submittedAtLabel.size() >= 4 && data.submittedAtLabel.size() <= 40))
+        && (!('submissionId' in data) || isValidId(data.submissionId))
+        && (!('revokedAtLabel' in data) || (data.revokedAtLabel is string && data.revokedAtLabel.size() >= 4 && data.revokedAtLabel.size() <= 40))
+        && (!('revokedByUid' in data) || isValidId(data.revokedByUid))
+        && (!('revokedAt' in data) || data.revokedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasValidPortalSubmissionAnswers(data) {
+      return isValidSha256Hex(data.tokenHash)
+        && isValidId(data.clinicId) && data.clinicId.size() >= 3 && data.clinicId.size() <= 64
+        && data.feeling in ['Feeling well', 'Minor concerns', 'Needs staff check-in']
+        && data.concernsForDoctor is string && data.concernsForDoctor.size() <= 1000
+        && data.completedCareTasks in ['Yes, all tasks', 'Partially completed', 'Not yet']
+        && data.contactRequested is bool
+        && data.preferredContactMethod in ['Phone Call', 'Clinic Portal Message', 'No Contact Needed']
+        && (
+          (!data.contactRequested && data.preferredContactMethod == 'No Contact Needed')
+          || (data.contactRequested && data.preferredContactMethod in ['Phone Call', 'Clinic Portal Message'])
+        )
+        && data.additionalNotes is string && data.additionalNotes.size() <= 500;
+    }
+
+    function isValidPortalSubmissionImportMeta(data) {
+      return data.importStatus in ['pending', 'imported', 'dismissed']
+        && data.submittedAt is timestamp
+        && data.createdAt is timestamp
+        && (
+          (data.importStatus == 'pending'
+            && !('importedByUid' in data)
+            && !('importedCheckInId' in data)
+            && !('importedAt' in data))
+          ||
+          (data.importStatus == 'dismissed'
+            && 'importedByUid' in data && isValidId(data.importedByUid)
+            && 'importedAt' in data && data.importedAt is timestamp
+            && !('importedCheckInId' in data))
+          ||
+          (data.importStatus == 'imported'
+            && 'importedByUid' in data && isValidId(data.importedByUid)
+            && 'importedCheckInId' in data && isValidId(data.importedCheckInId)
+            && 'importedAt' in data && data.importedAt is timestamp)
+        );
+    }
+
+    function isValidPortalSubmission(data, clinicId, tokenHash) {
+      return data.keys().hasAll([
+          'tokenHash', 'clinicId', 'feeling', 'concernsForDoctor',
+          'completedCareTasks', 'contactRequested', 'preferredContactMethod',
+          'additionalNotes', 'importStatus', 'submittedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'tokenHash', 'clinicId', 'feeling', 'concernsForDoctor',
+          'completedCareTasks', 'contactRequested', 'preferredContactMethod',
+          'additionalNotes', 'importStatus', 'submittedAt', 'createdAt',
+          'importedByUid', 'importedCheckInId', 'importedAt'
+        ])
+        && data.tokenHash == tokenHash
+        && data.clinicId == clinicId
+        && hasValidPortalSubmissionAnswers(data)
+        && isValidPortalSubmissionImportMeta(data);
+    }
+
+    function portalSubmissionAnswersImmutable(inc, ext) {
+      return inc.tokenHash == ext.tokenHash
+        && inc.clinicId == ext.clinicId
+        && inc.feeling == ext.feeling
+        && inc.concernsForDoctor == ext.concernsForDoctor
+        && inc.completedCareTasks == ext.completedCareTasks
+        && inc.contactRequested == ext.contactRequested
+        && inc.preferredContactMethod == ext.preferredContactMethod
+        && inc.additionalNotes == ext.additionalNotes
+        && inc.submittedAt == ext.submittedAt
+        && inc.createdAt == ext.createdAt;
+    }
+
+    // -------------------------------------------------------------------------
+    // Legacy Token Index (Locked Down; Zero Direct Client Access)
+    // -------------------------------------------------------------------------
+    match /portalTokenIndex/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Zero-PII Public Portal Invitation Lookup (Capability Hash Keyed)
+    // -------------------------------------------------------------------------
+    match /portalPublicInvites/{tokenHash} {
+      allow get: if isValidSha256Hex(tokenHash)
+        && resource != null
+        && existing().status == 'Created'
+        && request.time < existing().expiresAt
+        && !exists(/databases/$(database)/documents/clinics/$(existing().clinicId)/portalSubmissions/$(tokenHash));
+      allow list: if false;
+      allow create: if isValidSha256Hex(tokenHash)
+        && isValidPortalPublicInvite(incoming(), tokenHash)
+        && isClinicMember(incoming().clinicId)
+        && incoming().status == 'Created'
+        && incoming().expiresAt > request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidSha256Hex(tokenHash)
+        && isValidPortalPublicInvite(incoming(), tokenHash)
+        && isClinicMember(existing().clinicId)
+        && existing().status == 'Created'
+        && incoming().tokenHash == existing().tokenHash
+        && incoming().clinicId == existing().clinicId
+        && incoming().clinicName == existing().clinicName
+        && incoming().appointmentDate == existing().appointmentDate
+        && incoming().doctorName == existing().doctorName
+        && incoming().questionnaire == existing().questionnaire
+        && incoming().expiresAt == existing().expiresAt
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && (
+          (incoming().status == 'Revoked'
+            && !exists(/databases/$(database)/documents/clinics/$(existing().clinicId)/portalSubmissions/$(tokenHash)))
+          ||
+          (incoming().status == 'Submitted'
+            && getAfter(/databases/$(database)/documents/clinics/$(existing().clinicId)/portalSubmissions/$(tokenHash)).data.importStatus == 'imported')
+        );
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /users/{userId} — Strict Owner-Only Profile & Assigned Clinic Reference
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/clinics/$(incoming().clinicId)/members/$(userId))
+        && getAfter(/databases/$(database)/documents/clinics/$(incoming().clinicId)/members/$(userId)).data.status == 'active'
+        && getAfter(/databases/$(database)/documents/clinics/$(incoming().clinicId)/members/$(userId)).data.clinicId == incoming().clinicId
+        && getAfter(/databases/$(database)/documents/clinics/$(incoming().clinicId)/members/$(userId)).data.role == incoming().role;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().clinicId == existing().clinicId
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'specialty', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /clinics/{clinicId} & Clinic-Isolated Subcollections
+    // -------------------------------------------------------------------------
+    match /clinics/{clinicId} {
+      allow get: if isValidId(clinicId) && isClinicMember(clinicId);
+      allow list: if false;
+      allow create: if isValidId(clinicId)
+        && isSignedIn()
+        && isValidClinic(incoming(), clinicId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid));
+      allow update: if isValidId(clinicId)
+        && isClinicOwner(clinicId)
+        && isValidClinic(incoming(), clinicId)
+        && incoming().clinicId == existing().clinicId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'clinicName', 'clinicLocation', 'clinicPhone',
+          'primaryDoctor', 'staffDoctors', 'notifications', 'questionnaire', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // Membership Gate Subcollection
+      match /members/{memberId} {
+        allow get: if isValidId(clinicId) && isValidId(memberId) && (isOwner(memberId) || isClinicMember(clinicId));
+        allow list: if isValidId(clinicId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow create: if isValidId(clinicId)
+          && isValidId(memberId)
+          && isSignedIn()
+          && isValidClinicMember(incoming(), clinicId, memberId)
+          && incoming().joinedAt == request.time
+          && (
+            (memberId == request.auth.uid
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid
+              && incoming().status == 'active')
+            ||
+            isClinicOwner(clinicId)
+          );
+        allow update: if isValidId(clinicId)
+          && isValidId(memberId)
+          && isClinicOwner(clinicId)
+          && isValidClinicMember(incoming(), clinicId, memberId)
+          && incoming().uid == existing().uid
+          && incoming().clinicId == existing().clinicId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'status']);
+        allow delete: if isValidId(clinicId) && isValidId(memberId) && isClinicOwner(clinicId) && memberId != request.auth.uid;
+      }
+
+      // Fictional Patients
+      match /patients/{patientId} {
+        allow get: if isValidId(clinicId) && isValidId(patientId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow list: if isValidId(clinicId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow create: if isValidId(clinicId)
+          && isValidId(patientId)
+          && isClinicMember(clinicId)
+          && isValidPatient(incoming(), clinicId, patientId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(clinicId)
+          && isValidId(patientId)
+          && isClinicMember(clinicId)
+          && isValidPatient(incoming(), clinicId, patientId)
+          && incoming().id == existing().id
+          && incoming().clinicId == existing().clinicId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'age', 'phone', 'email', 'careCategory', 'assignedDoctorId',
+              'assignedDoctorName', 'lastAppointment', 'nextFollowUp', 'status', 'preferredChannel', 'updatedAt'
+            ])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastAppointment', 'nextFollowUp', 'status', 'clinicNotes', 'updatedAt'
+            ])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['clinicNotes', 'updatedAt'])
+          );
+        allow delete: if isValidId(clinicId) && isValidId(patientId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+      }
+
+      // Follow-Up Appointments
+      match /appointments/{appointmentId} {
+        allow get: if isValidId(clinicId) && isValidId(appointmentId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow list: if isValidId(clinicId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow create: if isValidId(clinicId)
+          && isValidId(appointmentId)
+          && isClinicMember(clinicId)
+          && isValidAppointment(incoming(), clinicId, appointmentId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(incoming().patientId));
+        allow update: if isValidId(clinicId)
+          && isValidId(appointmentId)
+          && isClinicMember(clinicId)
+          && isValidAppointment(incoming(), clinicId, appointmentId)
+          && (existing().status != 'Completed' || isClinicOwner(clinicId))
+          && incoming().id == existing().id
+          && incoming().clinicId == existing().clinicId
+          && incoming().patientId == existing().patientId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'patientName', 'doctorName', 'date', 'time', 'type', 'repeatFrequency',
+              'status', 'reminderStatus', 'notes', 'updatedAt'
+            ])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reminderStatus', 'updatedAt'])
+          );
+        allow delete: if isValidId(clinicId) && isValidId(appointmentId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+      }
+
+      // Patient Check-In Submissions
+      match /checkIns/{checkInId} {
+        allow get: if isValidId(clinicId) && isValidId(checkInId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow list: if isValidId(clinicId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow create: if isValidId(clinicId)
+          && isValidId(checkInId)
+          && isClinicMember(clinicId)
+          && isValidCheckIn(incoming(), clinicId, checkInId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(incoming().patientId))
+          && (
+            !('source' in incoming())
+            || incoming().source != 'patient-portal'
+            || (
+              'invitationId' in incoming()
+              && isValidId(incoming().invitationId)
+              && 'appointmentId' in incoming()
+              && isValidId(incoming().appointmentId)
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.clinicId == clinicId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.status == 'Submitted'
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.submissionId == checkInId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.patientId == incoming().patientId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.appointmentId == incoming().appointmentId
+            )
+          );
+        allow update: if isValidId(clinicId)
+          && isValidId(checkInId)
+          && isClinicMember(clinicId)
+          && isValidCheckIn(incoming(), clinicId, checkInId)
+          && incoming().id == existing().id
+          && incoming().clinicId == existing().clinicId
+          && incoming().patientId == existing().patientId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().reviewStatus == 'Awaiting Clinic Review'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'reviewedBy', 'reviewedAt', 'updatedAt']);
+        allow delete: if isValidId(clinicId) && isValidId(checkInId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+      }
+
+      // Patient Portal Invitations (Clinic-Scoped; Synchronized Atomically With /portalPublicInvites)
+      match /portalInvitations/{invitationId} {
+        allow get: if isValidId(clinicId) && isValidId(invitationId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow list: if isValidId(clinicId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow create: if isValidId(clinicId)
+          && isValidId(invitationId)
+          && isClinicMember(clinicId)
+          && isValidPortalInvitation(incoming(), clinicId, invitationId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status == 'Created'
+          && incoming().expiresAt > request.time
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(incoming().patientId))
+          && exists(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId))
+          && get(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.patientId == incoming().patientId
+          && getAfter(/databases/$(database)/documents/portalPublicInvites/$(incoming().tokenHash)).data.clinicId == clinicId
+          && getAfter(/databases/$(database)/documents/portalPublicInvites/$(incoming().tokenHash)).data.status == 'Created'
+          && getAfter(/databases/$(database)/documents/portalPublicInvites/$(incoming().tokenHash)).data.expiresAt == incoming().expiresAt;
+        allow update: if isValidId(clinicId)
+          && isValidId(invitationId)
+          && isClinicMember(clinicId)
+          && isValidPortalInvitation(incoming(), clinicId, invitationId)
+          && existing().clinicId == clinicId
+          && existing().status == 'Created'
+          && incoming().id == existing().id
+          && incoming().clinicId == existing().clinicId
+          && incoming().clinicName == existing().clinicName
+          && incoming().patientId == existing().patientId
+          && incoming().patientName == existing().patientName
+          && incoming().appointmentId == existing().appointmentId
+          && incoming().appointmentDate == existing().appointmentDate
+          && incoming().appointmentTime == existing().appointmentTime
+          && incoming().doctorName == existing().doctorName
+          && incoming().tokenHash == existing().tokenHash
+          && incoming().expiresAt == existing().expiresAt
+          && incoming().createdAtLabel == existing().createdAtLabel
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdByName == existing().createdByName
+          && incoming().questionnaire == existing().questionnaire
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (incoming().status == 'Revoked'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedAtLabel', 'revokedByUid', 'revokedAt', 'updatedAt'])
+              && 'revokedAtLabel' in incoming()
+              && 'revokedByUid' in incoming()
+              && incoming().revokedByUid == request.auth.uid
+              && 'revokedAt' in incoming()
+              && incoming().revokedAt == request.time
+              && !exists(/databases/$(database)/documents/clinics/$(clinicId)/portalSubmissions/$(existing().tokenHash))
+              && getAfter(/databases/$(database)/documents/portalPublicInvites/$(existing().tokenHash)).data.status == 'Revoked')
+            ||
+            (incoming().status == 'Submitted'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedAtLabel', 'submissionId', 'updatedAt'])
+              && 'submittedAtLabel' in incoming()
+              && 'submissionId' in incoming()
+              && isValidId(incoming().submissionId)
+              && getAfter(/databases/$(database)/documents/portalPublicInvites/$(existing().tokenHash)).data.status == 'Submitted'
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalSubmissions/$(existing().tokenHash)).data.importStatus == 'imported'
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalSubmissions/$(existing().tokenHash)).data.importedCheckInId == incoming().submissionId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.clinicId == clinicId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.source == 'patient-portal'
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.invitationId == invitationId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.patientId == existing().patientId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.appointmentId == existing().appointmentId)
+          );
+        allow delete: if false;
+      }
+
+      // Write-Once Sealed Public Portal Submissions Dropbox
+      match /portalSubmissions/{tokenHash} {
+        allow get: if isValidId(clinicId)
+          && isValidSha256Hex(tokenHash)
+          && isClinicMember(clinicId)
+          && existing().clinicId == clinicId;
+        allow list: if isValidId(clinicId)
+          && isClinicMember(clinicId)
+          && existing().clinicId == clinicId;
+        allow create: if isValidId(clinicId)
+          && isValidSha256Hex(tokenHash)
+          && isValidPortalSubmission(incoming(), clinicId, tokenHash)
+          && incoming().importStatus == 'pending'
+          && incoming().submittedAt == request.time
+          && incoming().createdAt == request.time
+          && !exists(/databases/$(database)/documents/clinics/$(clinicId)/portalSubmissions/$(tokenHash))
+          && exists(/databases/$(database)/documents/portalPublicInvites/$(tokenHash))
+          && get(/databases/$(database)/documents/portalPublicInvites/$(tokenHash)).data.clinicId == clinicId
+          && get(/databases/$(database)/documents/portalPublicInvites/$(tokenHash)).data.status == 'Created'
+          && request.time < get(/databases/$(database)/documents/portalPublicInvites/$(tokenHash)).data.expiresAt;
+        allow update: if isValidId(clinicId)
+          && isValidSha256Hex(tokenHash)
+          && isClinicMember(clinicId)
+          && isValidPortalSubmission(incoming(), clinicId, tokenHash)
+          && existing().clinicId == clinicId
+          && existing().importStatus == 'pending'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['importStatus', 'importedByUid', 'importedCheckInId', 'importedAt'])
+          && portalSubmissionAnswersImmutable(incoming(), existing())
+          && incoming().importedByUid == request.auth.uid
+          && incoming().importedAt == request.time
+          && (
+            incoming().importStatus == 'dismissed'
+            ||
+            (incoming().importStatus == 'imported'
+              && getAfter(/databases/$(database)/documents/portalPublicInvites/$(tokenHash)).data.status == 'Submitted'
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.clinicId == clinicId
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.source == 'patient-portal'
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.feeling == existing().feeling
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.concernsForDoctor == existing().concernsForDoctor
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.completedCareTasks == existing().completedCareTasks
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.contactRequested == existing().contactRequested
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.preferredContactMethod == existing().preferredContactMethod
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.additionalNotes == existing().additionalNotes)
+          );
+        allow delete: if false;
+      }
+
+      // Clinic Activity Feed
+      match /activities/{activityId} {
+        allow get: if isValidId(clinicId) && isValidId(activityId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow list: if isValidId(clinicId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow create: if isValidId(clinicId)
+          && isValidId(activityId)
+          && isClinicMember(clinicId)
+          && isValidActivity(incoming(), clinicId, activityId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(clinicId) && isValidId(activityId) && isClinicOwner(clinicId) && existing().clinicId == clinicId;
+      }
+    }
+  }
+}

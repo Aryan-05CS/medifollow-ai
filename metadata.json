@@ -1,0 +1,6 @@
+{
+  "name": "MediFollow AI",
+  "description": "Patient follow-up and care coordination platform prototype for diabetes clinics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

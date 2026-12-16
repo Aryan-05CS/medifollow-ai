@@ -1,0 +1,387 @@
+import React from 'react';
+import {
+  ArrowRight,
+  CalendarCheck2,
+  ClipboardList,
+  Clock,
+  PhoneCall,
+  Plus,
+  Users,
+} from 'lucide-react';
+import {
+  ActivityItem,
+  Appointment,
+  CheckInSubmission,
+  FollowUpStatus,
+  ModuleId,
+  Patient,
+} from '../types';
+import { TODAY_ISO } from '../data/mockData';
+import { FollowUpOverviewChart } from './ClinicCharts';
+import { StatusIndicator } from './StatusIndicator';
+
+interface DashboardViewProps {
+  patients: Patient[];
+  appointments: Appointment[];
+  checkIns: CheckInSubmission[];
+  activities: ActivityItem[];
+  onNavigate: (module: ModuleId, filter?: FollowUpStatus | 'All') => void;
+  onSelectPatient: (patientId: string) => void;
+  onOpenAddPatient: () => void;
+  onMarkCheckInReviewed: (checkInId: string) => void;
+  onResolveContactRequest: (patientId: string) => void;
+}
+
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  patients,
+  appointments,
+  checkIns,
+  activities,
+  onNavigate,
+  onSelectPatient,
+  onOpenAddPatient,
+  onMarkCheckInReviewed,
+  onResolveContactRequest,
+}) => {
+  const totalPatients = patients.length;
+  const followUpsToday = appointments.filter(
+    (a) => a.date === TODAY_ISO && a.status === 'Scheduled'
+  );
+  const upcomingAppointments = appointments.filter((a) => a.status === 'Scheduled');
+  const overdueFollowUps = appointments.filter((a) => a.status === 'Overdue');
+  const completedCount = appointments.filter((a) => a.status === 'Completed').length;
+  const awaitingReviewCheckIns = checkIns.filter(
+    (c) => c.reviewStatus === 'Awaiting Clinic Review'
+  );
+  const contactRequests = patients.filter((p) => p.status === 'Contact Requested');
+
+  const kpis = [
+    {
+      label: 'Total Registered Patients',
+      value: totalPatients,
+      detail: 'Sample clinic roster',
+      icon: Users,
+      accent: 'text-navy-900',
+      onClick: () => onNavigate('patients', 'All'),
+    },
+    {
+      label: 'Follow-Ups Scheduled Today',
+      value: followUpsToday.length,
+      detail: TODAY_ISO,
+      icon: CalendarCheck2,
+      accent: 'text-teal-700',
+      onClick: () => onNavigate('scheduler'),
+    },
+    {
+      label: 'Upcoming Appointments',
+      value: upcomingAppointments.length,
+      detail: 'Scheduled queue',
+      icon: Clock,
+      accent: 'text-teal-700',
+      onClick: () => onNavigate('tracking', 'Upcoming'),
+    },
+    {
+      label: 'Overdue Follow-Ups',
+      value: overdueFollowUps.length,
+      detail: 'Require rescheduling',
+      icon: Clock,
+      accent: 'text-rose-700',
+      onClick: () => onNavigate('tracking', 'Overdue'),
+    },
+    {
+      label: 'Check-Ins Awaiting Review',
+      value: awaitingReviewCheckIns.length,
+      detail: 'Staff triage queue',
+      icon: ClipboardList,
+      accent: 'text-sky-800',
+      onClick: () => onNavigate('tracking', 'Awaiting Clinic Review'),
+    },
+    {
+      label: 'Patient Contact Requests',
+      value: contactRequests.length,
+      detail: 'Callbacks & messages',
+      icon: PhoneCall,
+      accent: 'text-amber-700',
+      onClick: () => onNavigate('tracking', 'Contact Requested'),
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      {/* KPI Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+        {kpis.map((kpi) => {
+          const Icon = kpi.icon;
+          return (
+            <button
+              key={kpi.label}
+              type="button"
+              onClick={kpi.onClick}
+              className="text-left bg-white border border-slate-200 rounded-xl p-4 hover:border-teal-600/50 hover:bg-slate-50/40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            >
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <span className="text-xs font-medium text-slate-500 leading-snug">
+                  {kpi.label}
+                </span>
+                <Icon className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+              </div>
+              <div className={`text-2xl font-bold font-display tabular-nums ${kpi.accent}`}>
+                {kpi.value}
+              </div>
+              <div className="text-xs text-slate-500 mt-1 tabular-nums">{kpi.detail}</div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Main Split: Overview Chart + Today's Schedule */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <div className="xl:col-span-7">
+          <FollowUpOverviewChart
+            totalUpcoming={upcomingAppointments.length}
+            totalCompleted={completedCount}
+            totalOverdue={overdueFollowUps.length}
+          />
+        </div>
+
+        {/* Today's Follow-Ups Panel */}
+        <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Today&apos;s Follow-Up Schedule
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                {TODAY_ISO} · {followUpsToday.length} scheduled
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('scheduler')}
+              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap"
+            >
+              <span>Open Scheduler</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {followUpsToday.length === 0 ? (
+            <div className="p-6 text-center text-sm text-slate-500">
+              No appointments remaining for today.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {followUpsToday.map((apt) => (
+                <div
+                  key={apt.id}
+                  className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPatient(apt.patientId)}
+                      className="text-sm font-semibold text-slate-900 hover:text-teal-700 truncate block text-left"
+                    >
+                      {apt.patientName}
+                    </button>
+                    <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono tabular-nums text-slate-700">{apt.time}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{apt.type}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{apt.doctorName}</span>
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <StatusIndicator status={apt.reminderStatus} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+            <span className="text-xs text-slate-500">Need to register a new patient?</span>
+            <button
+              type="button"
+              onClick={onOpenAddPatient}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-navy-900 hover:text-teal-700 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Patient</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Split: Action Queue (Check-ins + Overdue + Contact Requests) & Recent Activity */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Clinic Staff Action Queue */}
+        <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Care Coordination Action Queue
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Overdue visits, contact requests, and check-ins awaiting clinic review
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('tracking', 'All')}
+              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap"
+            >
+              <span>View All Tracking</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="divide-y divide-slate-100">
+            {contactRequests.map((patient) => (
+              <div
+                key={`contact-${patient.id}`}
+                className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPatient(patient.id)}
+                      className="text-sm font-semibold text-slate-900 hover:text-teal-700"
+                    >
+                      {patient.name}
+                    </button>
+                    <StatusIndicator status="Contact Requested" />
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {patient.assignedDoctorName} · Preferred: {patient.preferredChannel} ({patient.phone})
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onResolveContactRequest(patient.id)}
+                    className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+                  >
+                    Mark Contacted
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectPatient(patient.id)}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                  >
+                    Profile
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {awaitingReviewCheckIns.map((chk) => (
+              <div
+                key={chk.id}
+                className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPatient(chk.patientId)}
+                      className="text-sm font-semibold text-slate-900 hover:text-teal-700"
+                    >
+                      {chk.patientName}
+                    </button>
+                    <StatusIndicator status="Awaiting Clinic Review" />
+                  </div>
+                  <p className="text-xs text-slate-600 mt-0.5 truncate max-w-xl">
+                    Check-in ({chk.feeling}): &ldquo;{chk.concernsForDoctor || 'No notes provided'}&rdquo;
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onMarkCheckInReviewed(chk.id)}
+                    className="px-3 py-1.5 text-xs font-medium text-navy-900 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200/70 transition-colors whitespace-nowrap"
+                  >
+                    Mark Reviewed
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {overdueFollowUps.map((apt) => (
+              <div
+                key={apt.id}
+                className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPatient(apt.patientId)}
+                      className="text-sm font-semibold text-slate-900 hover:text-teal-700"
+                    >
+                      {apt.patientName}
+                    </button>
+                    <StatusIndicator status="Overdue" />
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    Missed {apt.date} ({apt.type}) · {apt.doctorName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('scheduler')}
+                  className="px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Reschedule
+                </button>
+              </div>
+            ))}
+
+            {contactRequests.length === 0 &&
+              awaitingReviewCheckIns.length === 0 &&
+              overdueFollowUps.length === 0 && (
+                <div className="p-6 text-center text-sm text-slate-500">
+                  All urgent follow-ups and check-ins are up to date.
+                </div>
+              )}
+          </div>
+        </div>
+
+        {/* Recent Activity Feed */}
+        <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200">
+            <h2 className="text-base font-semibold text-slate-900">Recent Clinic Activity</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Live log of scheduling, check-ins, and coordination updates
+            </p>
+          </div>
+          <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
+            {activities.slice(0, 8).map((item) => (
+              <div key={item.id} className="px-5 py-3.5 hover:bg-slate-50/60 transition-colors">
+                <div className="flex items-baseline justify-between gap-2">
+                  {item.patientId ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectPatient(item.patientId!)}
+                      className="text-sm font-medium text-slate-900 hover:text-teal-700 text-left"
+                    >
+                      {item.title}
+                    </button>
+                  ) : (
+                    <span className="text-sm font-medium text-slate-900">{item.title}</span>
+                  )}
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                    {item.timestamp}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">{item.detail}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,474 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { HttpFirestoreRestClient, type FirestoreRestClient } from './server/firestoreRest.ts';
+import {
+  PortalServiceError,
+  createPortalInvitation,
+  getPortalInvitationStatus,
+  hashPortalToken,
+  isValidRawTokenFormat,
+  listPendingPortalSubmissions,
+  resolvePortalSession,
+  revokePortalInvitation,
+  submitPortalCheckIn,
+} from './server/portalService.ts';
+import { SlidingWindowRateLimiter } from './server/rateLimit.ts';
+
+const require = createRequire(import.meta.url);
+const firebaseConfig = require('./firebase-applet-config.json') as {
+  projectId: string;
+  apiKey: string;
+  firestoreDatabaseId?: string;
+};
+
+const adminApp = getApps().length
+  ? getApp()
+  : initializeApp({ projectId: firebaseConfig.projectId });
+
+const adminAuth = getAuth(adminApp);
+
+const defaultRestClient = new HttpFirestoreRestClient({
+  projectId: firebaseConfig.projectId,
+  databaseId: firebaseConfig.firestoreDatabaseId,
+  apiKey: firebaseConfig.apiKey,
+});
+
+export interface VerifiedClinicianToken {
+  uid: string;
+  email_verified?: boolean;
+}
+
+export interface PortalAppDependencies {
+  restClient?: FirestoreRestClient;
+  verifyIdToken?: (idToken: string) => Promise<VerifiedClinicianToken>;
+  limiters?: {
+    clinicActionLimiter?: SlidingWindowRateLimiter;
+    publicSessionIpLimiter?: SlidingWindowRateLimiter;
+    publicSubmitIpLimiter?: SlidingWindowRateLimiter;
+    publicTokenLimiter?: SlidingWindowRateLimiter;
+  };
+}
+
+function getClientIp(req: express.Request): string {
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+function sendRateLimitExceeded(res: express.Response, retryAfterSeconds: number) {
+  res.setHeader('Retry-After', String(retryAfterSeconds));
+  return res.status(429).json({
+    code: 'RATE_LIMIT_EXCEEDED',
+    error: 'Too many requests. Please wait a moment and try again.',
+  });
+}
+
+function handlePortalRouteError(res: express.Response, err: unknown) {
+  if (err instanceof PortalServiceError) {
+    return res.status(err.statusCode).json({
+      code: err.code,
+      error: err.message,
+    });
+  }
+
+  // Log only safe error summary (never headers, tokens, keys, or request bodies)
+  const safeMsg = err instanceof Error ? err.message : 'Unknown error';
+  console.error('Portal API error:', safeMsg);
+  return res.status(500).json({
+    code: 'INTERNAL_ERROR',
+    error: 'Unable to process request right now.',
+  });
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+export function createPortalApp(deps: PortalAppDependencies = {}): express.Express {
+  const restClient = deps.restClient ?? defaultRestClient;
+  const verifyIdToken =
+    deps.verifyIdToken ?? ((token: string) => adminAuth.verifyIdToken(token, true));
+
+  /**
+   * STARTER TIER RATE-LIMITING LIMITATION:
+   * In-memory sliding-window limiters protect the Express endpoints against burst traffic
+   * from a single Node instance, but on Firebase Starter Tier without Cloud Armor or Cloud Functions,
+   * they cannot stop an attacker from calling firestore.googleapis.com directly using the public
+   * Firebase Web API key, nor do buckets synchronize across scaled server instances.
+   * Firestore Security Rules enforce schema validation, expiration, revocation, and write-once
+   * preconditions on all direct REST requests.
+   */
+  const clinicActionLimiter =
+    deps.limiters?.clinicActionLimiter ??
+    new SlidingWindowRateLimiter({ windowMs: 15 * 60 * 1000, maxRequests: 60 });
+
+  const publicSessionIpLimiter =
+    deps.limiters?.publicSessionIpLimiter ??
+    new SlidingWindowRateLimiter({ windowMs: 15 * 60 * 1000, maxRequests: 40 });
+
+  const publicSubmitIpLimiter =
+    deps.limiters?.publicSubmitIpLimiter ??
+    new SlidingWindowRateLimiter({ windowMs: 15 * 60 * 1000, maxRequests: 15 });
+
+  const publicTokenLimiter =
+    deps.limiters?.publicTokenLimiter ??
+    new SlidingWindowRateLimiter({ windowMs: 15 * 60 * 1000, maxRequests: 20 });
+
+  const app = express();
+  app.set('trust proxy', 1);
+
+  // Security headers for all routes and APIs (placed before body parser so 400/413 responses carry headers)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
+  app.use('/api/portal', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  app.use(express.json({ limit: '32kb' }));
+
+  // Reject malformed or oversized JSON cleanly without leaking stack traces
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (
+        err &&
+        typeof err === 'object' &&
+        (err as { type?: string }).type === 'entity.too.large'
+      ) {
+        return res.status(413).json({
+          code: 'PAYLOAD_TOO_LARGE',
+          error: 'Request payload exceeds the maximum allowed size.',
+        });
+      }
+      if (err instanceof SyntaxError && 'body' in err) {
+        return res.status(400).json({
+          code: 'INVALID_JSON',
+          error: 'Malformed JSON request body.',
+        });
+      }
+      return next(err);
+    }
+  );
+
+  async function authenticateClinician(
+    req: express.Request
+  ): Promise<{ uid: string; emailVerified: boolean; idToken: string } | null> {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return null;
+    }
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken) return null;
+
+    try {
+      const decoded = await verifyIdToken(idToken);
+      if (!decoded || typeof decoded.uid !== 'string' || !decoded.uid) {
+        return null;
+      }
+      return {
+        uid: decoded.uid,
+        emailVerified: decoded.email_verified === true,
+        idToken,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Authenticated Clinic Route: Create Invitation
+  app.post('/api/portal/invitations', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required before creating patient invitations.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+
+    const allowedCreateKeys = new Set(['clinicId', 'patientId', 'appointmentId', 'expiresAt']);
+    if (Object.keys(req.body).some((key) => !allowedCreateKeys.has(key))) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in invitation request.',
+      });
+    }
+
+    try {
+      const { clinicId, patientId, appointmentId, expiresAt } = req.body;
+      const result = await createPortalInvitation(restClient, {
+        clinicId: String(clinicId ?? ''),
+        patientId: String(patientId ?? ''),
+        appointmentId: String(appointmentId ?? ''),
+        expiresAt: String(expiresAt ?? ''),
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.status(201).json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Clinic Route: Revoke Invitation
+  app.post('/api/portal/invitations/:invitationId/revoke', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    if (Object.keys(req.body).some((key) => key !== 'clinicId')) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in revocation request.',
+      });
+    }
+
+    try {
+      const result = await revokePortalInvitation(restClient, {
+        clinicId: String(req.body.clinicId ?? ''),
+        invitationId: String(req.params.invitationId ?? ''),
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Clinic Route: Check Invitation Status
+  app.get('/api/portal/invitations/:invitationId/status', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    try {
+      const clinicId = typeof req.query.clinicId === 'string' ? req.query.clinicId : '';
+      const result = await getPortalInvitationStatus(restClient, {
+        clinicId,
+        invitationId: String(req.params.invitationId ?? ''),
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Clinic Route: List Pending Patient Submissions (Read-Only for Phase 2)
+  app.get('/api/portal/submissions/pending', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    try {
+      const clinicId = typeof req.query.clinicId === 'string' ? req.query.clinicId : '';
+      const submissions = await listPendingPortalSubmissions(restClient, {
+        clinicId,
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json({ submissions });
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Public Patient Portal Route: Validate & Fetch Zero-PII Appointment Context
+  app.post('/api/portal/session', async (req, res) => {
+    const ipCheck = publicSessionIpLimiter.check(`session-ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    if (Object.keys(req.body).some((key) => key !== 'token')) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in session lookup request.',
+      });
+    }
+
+    const token = req.body.token;
+    if (isValidRawTokenFormat(token)) {
+      const tokenHashPrefix = hashPortalToken(token).slice(0, 24);
+      const tokCheck = publicTokenLimiter.check(`session-tok:${tokenHashPrefix}`);
+      if (!tokCheck.allowed) {
+        return sendRateLimitExceeded(res, tokCheck.retryAfterSeconds);
+      }
+    }
+
+    try {
+      const context = await resolvePortalSession(restClient, token);
+      return res.json(context);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Public Patient Portal Route: Write-Once Sealed Dropbox Submission
+  app.post('/api/portal/submit', async (req, res) => {
+    const ipCheck = publicSubmitIpLimiter.check(`submit-ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const rawToken = isPlainObject(req.body) ? req.body.token : undefined;
+    if (isValidRawTokenFormat(rawToken)) {
+      const tokenHashPrefix = hashPortalToken(rawToken).slice(0, 24);
+      const tokCheck = publicTokenLimiter.check(`submit-tok:${tokenHashPrefix}`);
+      if (!tokCheck.allowed) {
+        return sendRateLimitExceeded(res, tokCheck.retryAfterSeconds);
+      }
+    }
+
+    try {
+      const result = await submitPortalCheckIn(restClient, req.body);
+      return res.status(201).json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  return app;
+}
+
+async function startServer() {
+  const app = createPortalApp();
+  const port = Number(process.env.PORT) || 3000;
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`MediFollow AI server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+const isDirectExecution =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectExecution) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
