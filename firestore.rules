@@ -407,6 +407,44 @@ service cloud.firestore {
         && inc.createdAt == ext.createdAt;
     }
 
+    function isValidPortalImportBatch(clinicId, invitationId, tokenHash, submissionId, patientId, appointmentId) {
+      let pubData = getAfter(/databases/$(database)/documents/portalPublicInvites/$(tokenHash)).data;
+      let subData = getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalSubmissions/$(tokenHash)).data;
+      let chkData = getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(submissionId)).data;
+      return pubData.status == 'Submitted'
+        && subData.importStatus == 'imported'
+        && subData.importedCheckInId == submissionId
+        && chkData.clinicId == clinicId
+        && chkData.source == 'patient-portal'
+        && chkData.invitationId == invitationId
+        && chkData.patientId == patientId
+        && chkData.appointmentId == appointmentId;
+    }
+
+    function isValidPortalSubmissionImportLink(clinicId, tokenHash, existingSub, importedCheckInId) {
+      let pubData = getAfter(/databases/$(database)/documents/portalPublicInvites/$(tokenHash)).data;
+      let chkData = getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(importedCheckInId)).data;
+      return pubData.status == 'Submitted'
+        && chkData.clinicId == clinicId
+        && chkData.source == 'patient-portal'
+        && chkData.feeling == existingSub.feeling
+        && chkData.concernsForDoctor == existingSub.concernsForDoctor
+        && chkData.completedCareTasks == existingSub.completedCareTasks
+        && chkData.contactRequested == existingSub.contactRequested
+        && chkData.preferredContactMethod == existingSub.preferredContactMethod
+        && chkData.additionalNotes == existingSub.additionalNotes;
+    }
+
+    function isValidPortalInvitationUpdate(inc, ext) {
+      return inc.id == ext.id
+        && inc.clinicId == ext.clinicId
+        && inc.patientId == ext.patientId
+        && inc.tokenHash == ext.tokenHash
+        && inc.expiresAt == ext.expiresAt
+        && inc.questionnaire == ext.questionnaire
+        && inc.status in ['Revoked', 'Submitted'];
+    }
+
     // -------------------------------------------------------------------------
     // Legacy Token Index (Locked Down; Zero Direct Client Access)
     // -------------------------------------------------------------------------
@@ -668,25 +706,9 @@ service cloud.firestore {
         allow update: if isValidId(clinicId)
           && isValidId(invitationId)
           && isClinicMember(clinicId)
-          && isValidPortalInvitation(incoming(), clinicId, invitationId)
+          && isValidPortalInvitationUpdate(incoming(), existing())
           && existing().clinicId == clinicId
           && existing().status == 'Created'
-          && incoming().id == existing().id
-          && incoming().clinicId == existing().clinicId
-          && incoming().clinicName == existing().clinicName
-          && incoming().patientId == existing().patientId
-          && incoming().patientName == existing().patientName
-          && incoming().appointmentId == existing().appointmentId
-          && incoming().appointmentDate == existing().appointmentDate
-          && incoming().appointmentTime == existing().appointmentTime
-          && incoming().doctorName == existing().doctorName
-          && incoming().tokenHash == existing().tokenHash
-          && incoming().expiresAt == existing().expiresAt
-          && incoming().createdAtLabel == existing().createdAtLabel
-          && incoming().createdByUid == existing().createdByUid
-          && incoming().createdByName == existing().createdByName
-          && incoming().questionnaire == existing().questionnaire
-          && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
             (incoming().status == 'Revoked'
@@ -704,14 +726,7 @@ service cloud.firestore {
               && 'submittedAtLabel' in incoming()
               && 'submissionId' in incoming()
               && isValidId(incoming().submissionId)
-              && getAfter(/databases/$(database)/documents/portalPublicInvites/$(existing().tokenHash)).data.status == 'Submitted'
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalSubmissions/$(existing().tokenHash)).data.importStatus == 'imported'
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalSubmissions/$(existing().tokenHash)).data.importedCheckInId == incoming().submissionId
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.clinicId == clinicId
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.source == 'patient-portal'
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.invitationId == invitationId
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.patientId == existing().patientId
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().submissionId)).data.appointmentId == existing().appointmentId)
+              && isValidPortalImportBatch(clinicId, invitationId, existing().tokenHash, incoming().submissionId, existing().patientId, existing().appointmentId))
           );
         allow delete: if false;
       }
@@ -739,7 +754,6 @@ service cloud.firestore {
         allow update: if isValidId(clinicId)
           && isValidSha256Hex(tokenHash)
           && isClinicMember(clinicId)
-          && isValidPortalSubmission(incoming(), clinicId, tokenHash)
           && existing().clinicId == clinicId
           && existing().importStatus == 'pending'
           && incoming().diff(existing()).affectedKeys().hasOnly(['importStatus', 'importedByUid', 'importedCheckInId', 'importedAt'])
@@ -750,15 +764,7 @@ service cloud.firestore {
             incoming().importStatus == 'dismissed'
             ||
             (incoming().importStatus == 'imported'
-              && getAfter(/databases/$(database)/documents/portalPublicInvites/$(tokenHash)).data.status == 'Submitted'
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.clinicId == clinicId
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.source == 'patient-portal'
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.feeling == existing().feeling
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.concernsForDoctor == existing().concernsForDoctor
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.completedCareTasks == existing().completedCareTasks
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.contactRequested == existing().contactRequested
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.preferredContactMethod == existing().preferredContactMethod
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/checkIns/$(incoming().importedCheckInId)).data.additionalNotes == existing().additionalNotes)
+              && isValidPortalSubmissionImportLink(clinicId, tokenHash, existing(), incoming().importedCheckInId))
           );
         allow delete: if false;
       }
