@@ -224,9 +224,11 @@ describe('Phase 4 Security Audit & Hardening Verification', () => {
       assert.doesNotMatch(content, /AIza[0-9A-Za-z_-]{20,}/, `${serverFile} must not hardcode Google API keys`);
     }
 
-    // Phase 5 clinician import logic must remain unimplemented in Phase 4
+    // Phase 5A clinician import/dismiss must use clinician Bearer tokens and atomic commitWrites (never Admin SDK)
     const portalService = fs.readFileSync(path.join(ROOT, 'server/portalService.ts'), 'utf8');
-    assert.doesNotMatch(portalService, /importStatus:\s*['"]imported['"]|importedCheckInId/);
+    assert.match(portalService, /export async function importPortalSubmission\(/);
+    assert.match(portalService, /export async function dismissPortalSubmission\(/);
+    assert.doesNotMatch(portalService, /firebase-admin\/firestore/);
 
     // Public portal modules must not touch persistent storage, cookies, or customAnswers
     const publicPortalFiles = [

@@ -8,8 +8,10 @@ import { HttpFirestoreRestClient, type FirestoreRestClient } from './server/fire
 import {
   PortalServiceError,
   createPortalInvitation,
+  dismissPortalSubmission,
   getPortalInvitationStatus,
   hashPortalToken,
+  importPortalSubmission,
   isValidRawTokenFormat,
   listPendingPortalSubmissions,
   resolvePortalSession,
@@ -369,6 +371,110 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
         idToken: caller.idToken,
       });
       return res.json({ submissions });
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Clinic Route: Atomically Import Pending Patient Submission into Check-In
+  app.post('/api/portal/submissions/:tokenHash/import', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    if (Object.keys(req.body).some((key) => key !== 'clinicId')) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in submission import request.',
+      });
+    }
+
+    try {
+      const result = await importPortalSubmission(restClient, {
+        clinicId: String(req.body.clinicId ?? ''),
+        tokenHash: String(req.params.tokenHash ?? ''),
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Clinic Route: Dismiss Pending Patient Submission
+  app.post('/api/portal/submissions/:tokenHash/dismiss', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    if (Object.keys(req.body).some((key) => key !== 'clinicId')) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in submission dismissal request.',
+      });
+    }
+
+    try {
+      const result = await dismissPortalSubmission(restClient, {
+        clinicId: String(req.body.clinicId ?? ''),
+        tokenHash: String(req.params.tokenHash ?? ''),
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(result);
     } catch (err) {
       return handlePortalRouteError(res, err);
     }

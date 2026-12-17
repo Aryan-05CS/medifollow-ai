@@ -219,7 +219,11 @@ function mapFirestoreRestError(err: unknown, context: 'clinician' | 'public'): n
         'Access denied by clinic security rules.'
       );
     }
-    if (err.firestoreStatus === 'ALREADY_EXISTS' || err.firestoreStatus === 'FAILED_PRECONDITION') {
+    if (
+      err.firestoreStatus === 'ALREADY_EXISTS' ||
+      err.firestoreStatus === 'FAILED_PRECONDITION' ||
+      err.firestoreStatus === 'ABORTED'
+    ) {
       throw new PortalServiceError(
         409,
         'CONFLICT',
@@ -1207,5 +1211,658 @@ export async function submitPortalCheckIn(
     appointmentDate: clampStr(String(inv.appointmentDate || ''), 20),
     doctorName: clampStr(String(inv.doctorName || ''), 120),
     contactRequested: input.contactRequested,
+  };
+}
+
+interface ValidatedPortalSubmissionAnswers {
+  feeling: CheckInSubmission['feeling'];
+  concernsForDoctor: string;
+  completedCareTasks: CheckInSubmission['completedCareTasks'];
+  contactRequested: boolean;
+  preferredContactMethod: CheckInSubmission['preferredContactMethod'];
+  additionalNotes: string;
+}
+
+function validateStoredSubmissionAnswers(
+  data: Record<string, unknown>
+): ValidatedPortalSubmissionAnswers {
+  if (
+    typeof data.feeling !== 'string' ||
+    !ALLOWED_FEELINGS.has(data.feeling as CheckInSubmission['feeling'])
+  ) {
+    throw new PortalServiceError(
+      422,
+      'INVALID_SUBMISSION_DATA',
+      'Stored submission has an invalid feeling value.'
+    );
+  }
+  if (typeof data.concernsForDoctor !== 'string' || data.concernsForDoctor.length > 1000) {
+    throw new PortalServiceError(
+      422,
+      'INVALID_SUBMISSION_DATA',
+      'Stored submission has invalid concerns text.'
+    );
+  }
+  if (
+    typeof data.completedCareTasks !== 'string' ||
+    !ALLOWED_TASK_STATUSES.has(data.completedCareTasks as CheckInSubmission['completedCareTasks'])
+  ) {
+    throw new PortalServiceError(
+      422,
+      'INVALID_SUBMISSION_DATA',
+      'Stored submission has an invalid care task completion status.'
+    );
+  }
+  if (typeof data.contactRequested !== 'boolean') {
+    throw new PortalServiceError(
+      422,
+      'INVALID_SUBMISSION_DATA',
+      'Stored submission has an invalid contact preference flag.'
+    );
+  }
+  const preferredContactMethod = data.preferredContactMethod;
+  if (!data.contactRequested) {
+    if (preferredContactMethod !== 'No Contact Needed') {
+      throw new PortalServiceError(
+        422,
+        'INVALID_SUBMISSION_DATA',
+        'Stored submission has an inconsistent contact method.'
+      );
+    }
+  } else if (
+    preferredContactMethod !== 'Phone Call' &&
+    preferredContactMethod !== 'Clinic Portal Message'
+  ) {
+    throw new PortalServiceError(
+      422,
+      'INVALID_SUBMISSION_DATA',
+      'Stored submission has an invalid contact method.'
+    );
+  }
+  if (typeof data.additionalNotes !== 'string' || data.additionalNotes.length > 500) {
+    throw new PortalServiceError(
+      422,
+      'INVALID_SUBMISSION_DATA',
+      'Stored submission has invalid additional notes.'
+    );
+  }
+
+  return {
+    feeling: data.feeling as CheckInSubmission['feeling'],
+    concernsForDoctor: data.concernsForDoctor,
+    completedCareTasks: data.completedCareTasks as CheckInSubmission['completedCareTasks'],
+    contactRequested: data.contactRequested,
+    preferredContactMethod,
+    additionalNotes: data.additionalNotes,
+  };
+}
+
+function resolveSubmissionTimestampLabel(
+  rawSubmittedAt: unknown,
+  fallbackTime: unknown,
+  nowMs: number
+): string {
+  for (const candidate of [rawSubmittedAt, fallbackTime]) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      const parsed = new Date(candidate);
+      if (!Number.isNaN(parsed.getTime())) {
+        return formatReadableTimestamp(parsed);
+      }
+    }
+  }
+  return formatReadableTimestamp(new Date(nowMs));
+}
+
+export interface ImportPortalSubmissionInput {
+  clinicId: string;
+  tokenHash: string;
+  uid: string;
+  idToken: string;
+  nowMs?: number;
+}
+
+export interface ImportPortalSubmissionOutput {
+  tokenHash: string;
+  clinicId: string;
+  importStatus: 'imported';
+  checkInId: string;
+  invitationId: string;
+  patientId: string;
+  appointmentId: string;
+  importedAt: string;
+}
+
+export async function importPortalSubmission(
+  rest: FirestoreRestClient,
+  input: ImportPortalSubmissionInput
+): Promise<ImportPortalSubmissionOutput> {
+  const nowMs = input.nowMs ?? Date.now();
+  const idToken = assertNonEmptyIdToken(input.idToken);
+  const clinicId = assertValidId(input.clinicId, 'INVALID_CLINIC_ID', 'clinic ID', 3, 64);
+  if (!isValidSha256Hex(input.tokenHash)) {
+    throw new PortalServiceError(400, 'INVALID_TOKEN_HASH', 'Invalid submission token hash.');
+  }
+  const tokenHash = input.tokenHash;
+  const uid = assertValidId(input.uid, 'INVALID_UID', 'user ID', 1, 128);
+
+  await assertActiveClinicMember(rest, clinicId, uid, idToken);
+
+  let subDoc;
+  let invDocs;
+  try {
+    [subDoc, invDocs] = await Promise.all([
+      rest.getDocument<Record<string, unknown>>(
+        `clinics/${clinicId}/portalSubmissions/${tokenHash}`,
+        idToken
+      ),
+      rest.runQuery<Record<string, unknown>>({
+        parentPath: `clinics/${clinicId}`,
+        collectionId: 'portalInvitations',
+        filters: [
+          { fieldPath: 'clinicId', op: 'EQUAL', value: clinicId },
+          { fieldPath: 'tokenHash', op: 'EQUAL', value: tokenHash },
+        ],
+        limit: 2,
+        idToken,
+      }),
+    ]);
+  } catch (err) {
+    mapFirestoreRestError(err, 'clinician');
+  }
+
+  if (!subDoc) {
+    throw new PortalServiceError(
+      404,
+      'SUBMISSION_NOT_FOUND',
+      'Patient portal submission not found.'
+    );
+  }
+
+  const subData = subDoc.data;
+  if (subData.clinicId !== clinicId) {
+    throw new PortalServiceError(
+      403,
+      'CROSS_CLINIC_DENIED',
+      'Submission does not belong to your clinic.'
+    );
+  }
+
+  if (subData.importStatus === 'imported') {
+    throw new PortalServiceError(
+      409,
+      'ALREADY_IMPORTED',
+      'This patient portal submission has already been imported.'
+    );
+  }
+  if (subData.importStatus === 'dismissed') {
+    throw new PortalServiceError(
+      409,
+      'ALREADY_DISMISSED',
+      'This patient portal submission has already been dismissed and cannot be imported.'
+    );
+  }
+  if (subData.importStatus !== 'pending') {
+    throw new PortalServiceError(
+      409,
+      'INVALID_SUBMISSION_STATE',
+      'This patient portal submission is not in a pending state.'
+    );
+  }
+
+  const answers = validateStoredSubmissionAnswers(subData);
+
+  if (!invDocs || invDocs.length === 0) {
+    throw new PortalServiceError(
+      404,
+      'INVITATION_NOT_FOUND',
+      'No matching clinic portal invitation was found for this submission.'
+    );
+  }
+  if (invDocs.length > 1) {
+    throw new PortalServiceError(
+      409,
+      'AMBIGUOUS_INVITATION',
+      'Multiple portal invitations match this submission token.'
+    );
+  }
+
+  const invDoc = invDocs[0];
+  const invData = invDoc.data;
+  const invitationId = assertValidId(
+    invDoc.id || invData.id,
+    'INVALID_INVITATION_ID',
+    'invitation ID',
+    1,
+    64
+  );
+
+  if (invData.clinicId !== clinicId) {
+    throw new PortalServiceError(
+      403,
+      'CROSS_CLINIC_DENIED',
+      'Invitation does not belong to your clinic.'
+    );
+  }
+  if (invData.tokenHash !== tokenHash) {
+    throw new PortalServiceError(
+      403,
+      'INVITATION_TOKEN_MISMATCH',
+      'Invitation token digest does not match the submission.'
+    );
+  }
+  if (invData.status === 'Submitted') {
+    throw new PortalServiceError(
+      409,
+      'ALREADY_IMPORTED',
+      'The linked invitation has already been marked as submitted.'
+    );
+  }
+  if (invData.status === 'Revoked') {
+    throw new PortalServiceError(
+      409,
+      'INVITATION_REVOKED',
+      'The linked invitation was revoked and cannot be imported.'
+    );
+  }
+  if (invData.status !== 'Created') {
+    throw new PortalServiceError(
+      409,
+      'INVITATION_STATE_CHANGED',
+      'The linked invitation is not in an active Created state.'
+    );
+  }
+
+  const patientId = assertValidId(
+    invData.patientId,
+    'INVALID_PATIENT_ID',
+    'patient ID',
+    1,
+    128
+  );
+  const appointmentId = assertValidId(
+    invData.appointmentId,
+    'INVALID_APPOINTMENT_ID',
+    'appointment ID',
+    1,
+    64
+  );
+
+  let patientDoc;
+  let appointmentDoc;
+  try {
+    [patientDoc, appointmentDoc] = await Promise.all([
+      rest.getDocument<{
+        clinicId?: unknown;
+        name?: unknown;
+        lastAppointment?: unknown;
+        assignedDoctorName?: unknown;
+      }>(`clinics/${clinicId}/patients/${patientId}`, idToken),
+      rest.getDocument<{
+        clinicId?: unknown;
+        patientId?: unknown;
+        date?: unknown;
+        doctorName?: unknown;
+      }>(`clinics/${clinicId}/appointments/${appointmentId}`, idToken),
+    ]);
+  } catch (err) {
+    mapFirestoreRestError(err, 'clinician');
+  }
+
+  if (!patientDoc) {
+    throw new PortalServiceError(
+      404,
+      'PATIENT_NOT_FOUND',
+      'Linked patient record not found in this clinic.'
+    );
+  }
+  if (!appointmentDoc) {
+    throw new PortalServiceError(
+      404,
+      'APPOINTMENT_NOT_FOUND',
+      'Linked appointment record not found in this clinic.'
+    );
+  }
+
+  const patientData = patientDoc.data;
+  const appointmentData = appointmentDoc.data;
+
+  if (patientData.clinicId !== clinicId || appointmentData.clinicId !== clinicId) {
+    throw new PortalServiceError(
+      403,
+      'CROSS_CLINIC_DENIED',
+      'Linked patient or appointment does not belong to your clinic.'
+    );
+  }
+  if (appointmentData.patientId !== patientId) {
+    throw new PortalServiceError(
+      403,
+      'APPOINTMENT_PATIENT_MISMATCH',
+      'Linked appointment does not match the invitation patient.'
+    );
+  }
+
+  const checkInId = `CHK-${crypto.randomBytes(8).toString('hex')}`;
+  const submittedAtLabel = resolveSubmissionTimestampLabel(
+    subData.submittedAt,
+    subDoc.createTime,
+    nowMs
+  );
+
+  const rawPatientName = clampStr(String(patientData.name || invData.patientName || 'Patient'), 120);
+  const patientName = rawPatientName.length >= 2 ? rawPatientName : 'Patient';
+
+  const lastScheduledVisit = clampStr(
+    String(
+      patientData.lastAppointment ||
+        appointmentData.date ||
+        invData.appointmentDate ||
+        new Date(nowMs).toISOString().slice(0, 10)
+    ),
+    20
+  );
+
+  const appointmentDate = clampStr(
+    String(appointmentData.date || invData.appointmentDate || ''),
+    20
+  );
+
+  const rawDoctorName = clampStr(
+    String(
+      appointmentData.doctorName ||
+        invData.doctorName ||
+        patientData.assignedDoctorName ||
+        'Clinic Physician'
+    ),
+    120
+  );
+  const doctorName = rawDoctorName.length >= 2 ? rawDoctorName : 'Clinic Physician';
+
+  try {
+    // Atomic 4-document import batch matching firestore.rules cross-document invariants
+    await rest.commitWrites(
+      [
+        {
+          docPath: `clinics/${clinicId}/checkIns/${checkInId}`,
+          fields: {
+            id: checkInId,
+            clinicId,
+            patientId,
+            patientName,
+            submittedAt: submittedAtLabel,
+            feeling: answers.feeling,
+            concernsForDoctor: answers.concernsForDoctor,
+            completedCareTasks: answers.completedCareTasks,
+            contactRequested: answers.contactRequested,
+            preferredContactMethod: answers.preferredContactMethod,
+            lastScheduledVisit,
+            customAnswers: {},
+            reviewStatus: 'Awaiting Clinic Review',
+            source: 'patient-portal',
+            invitationId,
+            appointmentId,
+            appointmentDate,
+            doctorName,
+            additionalNotes: answers.additionalNotes,
+            createdByUid: uid,
+          },
+          serverTimestampFields: ['createdAt', 'updatedAt'],
+          currentDocument: { exists: false },
+        },
+        {
+          docPath: `clinics/${clinicId}/portalInvitations/${invitationId}`,
+          fields: {
+            status: 'Submitted',
+            submittedAtLabel,
+            submissionId: checkInId,
+          },
+          updateMaskFieldPaths: ['status', 'submittedAtLabel', 'submissionId'],
+          serverTimestampFields: ['updatedAt'],
+          currentDocument: invDoc.updateTime
+            ? { updateTime: invDoc.updateTime }
+            : { exists: true },
+        },
+        {
+          docPath: `portalPublicInvites/${tokenHash}`,
+          fields: {
+            status: 'Submitted',
+          },
+          updateMaskFieldPaths: ['status'],
+          serverTimestampFields: ['updatedAt'],
+          currentDocument: { exists: true },
+        },
+        {
+          docPath: `clinics/${clinicId}/portalSubmissions/${tokenHash}`,
+          fields: {
+            importStatus: 'imported',
+            importedByUid: uid,
+            importedCheckInId: checkInId,
+          },
+          updateMaskFieldPaths: ['importStatus', 'importedByUid', 'importedCheckInId'],
+          serverTimestampFields: ['importedAt'],
+          currentDocument: subDoc.updateTime
+            ? { updateTime: subDoc.updateTime }
+            : { exists: true },
+        },
+      ],
+      idToken
+    );
+  } catch (err) {
+    if (
+      err instanceof FirestoreRestError &&
+      (err.firestoreStatus === 'FAILED_PRECONDITION' ||
+        err.firestoreStatus === 'ABORTED' ||
+        err.firestoreStatus === 'ALREADY_EXISTS')
+    ) {
+      throw new PortalServiceError(
+        409,
+        'SUBMISSION_STATE_CHANGED',
+        'Submission or invitation state changed concurrently. Please refresh and try again.'
+      );
+    }
+    if (err instanceof FirestoreRestError && err.firestoreStatus === 'PERMISSION_DENIED') {
+      // Disambiguate a concurrent import/dismiss winning the race vs. a real auth denial
+      try {
+        const latestSub = await rest.getDocument<{ importStatus?: unknown }>(
+          `clinics/${clinicId}/portalSubmissions/${tokenHash}`,
+          idToken
+        );
+        if (latestSub?.data?.importStatus === 'imported') {
+          throw new PortalServiceError(
+            409,
+            'ALREADY_IMPORTED',
+            'This patient portal submission has already been imported.'
+          );
+        }
+        if (latestSub?.data?.importStatus === 'dismissed') {
+          throw new PortalServiceError(
+            409,
+            'ALREADY_DISMISSED',
+            'This patient portal submission has already been dismissed.'
+          );
+        }
+        const latestInv = await rest.getDocument<{ status?: unknown }>(
+          `clinics/${clinicId}/portalInvitations/${invitationId}`,
+          idToken
+        );
+        if (latestInv?.data?.status === 'Submitted') {
+          throw new PortalServiceError(
+            409,
+            'ALREADY_IMPORTED',
+            'The linked invitation has already been marked as submitted.'
+          );
+        }
+        if (latestInv?.data?.status === 'Revoked') {
+          throw new PortalServiceError(
+            409,
+            'INVITATION_REVOKED',
+            'The linked invitation was revoked and cannot be imported.'
+          );
+        }
+      } catch (raceCheckErr) {
+        if (raceCheckErr instanceof PortalServiceError) {
+          throw raceCheckErr;
+        }
+      }
+    }
+    mapFirestoreRestError(err, 'clinician');
+  }
+
+  return {
+    tokenHash,
+    clinicId,
+    importStatus: 'imported',
+    checkInId,
+    invitationId,
+    patientId,
+    appointmentId,
+    importedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+export interface DismissPortalSubmissionInput {
+  clinicId: string;
+  tokenHash: string;
+  uid: string;
+  idToken: string;
+  nowMs?: number;
+}
+
+export interface DismissPortalSubmissionOutput {
+  tokenHash: string;
+  clinicId: string;
+  importStatus: 'dismissed';
+  importedByUid: string;
+  importedAt: string;
+}
+
+export async function dismissPortalSubmission(
+  rest: FirestoreRestClient,
+  input: DismissPortalSubmissionInput
+): Promise<DismissPortalSubmissionOutput> {
+  const nowMs = input.nowMs ?? Date.now();
+  const idToken = assertNonEmptyIdToken(input.idToken);
+  const clinicId = assertValidId(input.clinicId, 'INVALID_CLINIC_ID', 'clinic ID', 3, 64);
+  if (!isValidSha256Hex(input.tokenHash)) {
+    throw new PortalServiceError(400, 'INVALID_TOKEN_HASH', 'Invalid submission token hash.');
+  }
+  const tokenHash = input.tokenHash;
+  const uid = assertValidId(input.uid, 'INVALID_UID', 'user ID', 1, 128);
+
+  await assertActiveClinicMember(rest, clinicId, uid, idToken);
+
+  let subDoc;
+  try {
+    subDoc = await rest.getDocument<Record<string, unknown>>(
+      `clinics/${clinicId}/portalSubmissions/${tokenHash}`,
+      idToken
+    );
+  } catch (err) {
+    mapFirestoreRestError(err, 'clinician');
+  }
+
+  if (!subDoc) {
+    throw new PortalServiceError(
+      404,
+      'SUBMISSION_NOT_FOUND',
+      'Patient portal submission not found.'
+    );
+  }
+
+  const subData = subDoc.data;
+  if (subData.clinicId !== clinicId) {
+    throw new PortalServiceError(
+      403,
+      'CROSS_CLINIC_DENIED',
+      'Submission does not belong to your clinic.'
+    );
+  }
+  if (subData.importStatus === 'imported') {
+    throw new PortalServiceError(
+      409,
+      'ALREADY_IMPORTED',
+      'This patient portal submission has already been imported and cannot be dismissed.'
+    );
+  }
+  if (subData.importStatus === 'dismissed') {
+    throw new PortalServiceError(
+      409,
+      'ALREADY_DISMISSED',
+      'This patient portal submission has already been dismissed.'
+    );
+  }
+  if (subData.importStatus !== 'pending') {
+    throw new PortalServiceError(
+      409,
+      'INVALID_SUBMISSION_STATE',
+      'This patient portal submission is not in a pending state.'
+    );
+  }
+
+  try {
+    await rest.commitWrites(
+      [
+        {
+          docPath: `clinics/${clinicId}/portalSubmissions/${tokenHash}`,
+          fields: {
+            importStatus: 'dismissed',
+            importedByUid: uid,
+          },
+          updateMaskFieldPaths: ['importStatus', 'importedByUid'],
+          serverTimestampFields: ['importedAt'],
+          currentDocument: subDoc.updateTime
+            ? { updateTime: subDoc.updateTime }
+            : { exists: true },
+        },
+      ],
+      idToken
+    );
+  } catch (err) {
+    if (
+      err instanceof FirestoreRestError &&
+      (err.firestoreStatus === 'FAILED_PRECONDITION' ||
+        err.firestoreStatus === 'ABORTED' ||
+        err.firestoreStatus === 'ALREADY_EXISTS')
+    ) {
+      throw new PortalServiceError(
+        409,
+        'SUBMISSION_STATE_CHANGED',
+        'Submission state changed concurrently. Please refresh and try again.'
+      );
+    }
+    if (err instanceof FirestoreRestError && err.firestoreStatus === 'PERMISSION_DENIED') {
+      try {
+        const latestSub = await rest.getDocument<{ importStatus?: unknown }>(
+          `clinics/${clinicId}/portalSubmissions/${tokenHash}`,
+          idToken
+        );
+        if (latestSub?.data?.importStatus === 'imported') {
+          throw new PortalServiceError(
+            409,
+            'ALREADY_IMPORTED',
+            'This patient portal submission has already been imported and cannot be dismissed.'
+          );
+        }
+        if (latestSub?.data?.importStatus === 'dismissed') {
+          throw new PortalServiceError(
+            409,
+            'ALREADY_DISMISSED',
+            'This patient portal submission has already been dismissed.'
+          );
+        }
+      } catch (raceCheckErr) {
+        if (raceCheckErr instanceof PortalServiceError) {
+          throw raceCheckErr;
+        }
+      }
+    }
+    mapFirestoreRestError(err, 'clinician');
+  }
+
+  return {
+    tokenHash,
+    clinicId,
+    importStatus: 'dismissed',
+    importedByUid: uid,
+    importedAt: new Date(nowMs).toISOString(),
   };
 }
