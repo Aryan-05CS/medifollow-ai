@@ -256,10 +256,13 @@ async function seedClinicWithOwner(
   batch.set(doc(db, 'clinics', clinicId, 'members', uid), {
     uid,
     clinicId,
+    email: email.toLowerCase(),
     displayName: `Dr. ${uid}`,
     role,
     status: 'active',
     joinedAt: serverTimestamp(),
+    invitedByUid: uid,
+    updatedAt: serverTimestamp(),
   });
   batch.set(doc(db, 'users', uid), {
     uid,
@@ -383,10 +386,13 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       setDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
         uid: STAFF_A_UID,
         clinicId: CLINIC_A,
+        email: 'staff@example.org',
         displayName: 'Staff Coordinator',
         role: 'staff',
         status: 'active',
         joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
       })
     );
 
@@ -463,10 +469,13 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       setDoc(doc(ctxB.firestore(), 'clinics', CLINIC_A, 'members', USER_B_UID), {
         uid: USER_B_UID,
         clinicId: CLINIC_A,
+        email: 'beta@example.org',
         displayName: 'Attacker B',
         role: 'clinician',
         status: 'active',
         joinedAt: serverTimestamp(),
+        invitedByUid: USER_B_UID,
+        updatedAt: serverTimestamp(),
       })
     );
   });
@@ -479,10 +488,13 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       setDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
         uid: STAFF_A_UID,
         clinicId: CLINIC_A,
+        email: 'staff@example.org',
         displayName: 'Staff Coordinator',
         role: 'staff',
         status: 'active',
         joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
       })
     );
     await assertSucceeds(
@@ -501,6 +513,7 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
     await assertSucceeds(
       updateDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
         status: 'revoked',
+        updatedAt: serverTimestamp(),
       })
     );
 
@@ -1277,10 +1290,13 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       setDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
         uid: STAFF_A_UID,
         clinicId: CLINIC_A,
+        email: 'staff@example.org',
         displayName: 'Staff Coordinator',
         role: 'staff',
         status: 'active',
         joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
       })
     );
     const staffDb = testEnv
@@ -1296,6 +1312,7 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
     await assertSucceeds(
       updateDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
         status: 'revoked',
+        updatedAt: serverTimestamp(),
       })
     );
     await assertFails(getDoc(doc(staffDb, 'clinics', CLINIC_A, 'portalInvitations', 'INV-1101')));
@@ -1320,10 +1337,13 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
         {
           uid: STAFF_A_UID,
           clinicId: CLINIC_A,
+          email: 'staff@example.org',
           displayName: 'Staff Coordinator',
           role: 'staff',
           status: 'active',
           joinedAt: serverTimestamp(),
+          invitedByUid: USER_A_UID,
+          updatedAt: serverTimestamp(),
         }
       )
     );
@@ -1575,5 +1595,558 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       })
     );
   });
+
+  it('13. Phase 6A Staff Invites: owner creates atomic staff invite; non-owner, cross-clinic, list, and wrong-email reads fail', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const ctxB = await seedClinicWithOwner(USER_B_UID, 'beta@example.org', CLINIC_B);
+    const dbA = ctxA.firestore();
+    const dbB = ctxB.firestore();
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    // Add active staff member in Clinic A (non-owner)
+    await assertSucceeds(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        uid: STAFF_A_UID,
+        clinicId: CLINIC_A,
+        email: 'staff@example.org',
+        displayName: 'Staff Coordinator',
+        role: 'staff',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    const staffDb = testEnv
+      .authenticatedContext(STAFF_A_UID, { email: 'staff@example.org', email_verified: true })
+      .firestore();
+
+    const expiresAt = Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const tokenHash = sha256Hex('staff-invite-bob-secret-token');
+    const invId = 'SINV-1301';
+
+    // Non-owner cannot create staff invitations
+    const nonOwnerBatch = writeBatch(staffDb);
+    nonOwnerBatch.set(doc(staffDb, 'staffPublicInvites', tokenHash), {
+      tokenHash,
+      invitationId: invId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'bob@example.org',
+      role: 'clinician',
+      invitedByUid: STAFF_A_UID,
+      status: 'Pending',
+      expiresAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    nonOwnerBatch.set(doc(staffDb, 'clinics', CLINIC_A, 'staffInvitations', invId), {
+      id: invId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'bob@example.org',
+      role: 'clinician',
+      tokenHash,
+      status: 'Pending',
+      expiresAt,
+      createdAtLabel: '2026-12-17 09:00 UTC',
+      invitedByUid: STAFF_A_UID,
+      invitedByName: 'Staff Coordinator',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertFails(nonOwnerBatch.commit());
+
+    // Clinic B owner cannot create invite into Clinic A
+    const crossBatch = writeBatch(dbB);
+    crossBatch.set(doc(dbB, 'staffPublicInvites', tokenHash), {
+      tokenHash,
+      invitationId: invId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'bob@example.org',
+      role: 'clinician',
+      invitedByUid: USER_B_UID,
+      status: 'Pending',
+      expiresAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    crossBatch.set(doc(dbB, 'clinics', CLINIC_A, 'staffInvitations', invId), {
+      id: invId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'bob@example.org',
+      role: 'clinician',
+      tokenHash,
+      status: 'Pending',
+      expiresAt,
+      createdAtLabel: '2026-12-17 09:00 UTC',
+      invitedByUid: USER_B_UID,
+      invitedByName: 'Attacker B',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertFails(crossBatch.commit());
+
+    // Owner creates atomic 3-doc staff invite (staffPublicInvites + staffInvitations + activity)
+    const ownerBatch = writeBatch(dbA);
+    ownerBatch.set(doc(dbA, 'staffPublicInvites', tokenHash), {
+      tokenHash,
+      invitationId: invId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'bob@example.org',
+      role: 'clinician',
+      invitedByUid: USER_A_UID,
+      status: 'Pending',
+      expiresAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    ownerBatch.set(doc(dbA, 'clinics', CLINIC_A, 'staffInvitations', invId), {
+      id: invId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'bob@example.org',
+      role: 'clinician',
+      tokenHash,
+      status: 'Pending',
+      expiresAt,
+      createdAtLabel: '2026-12-17 09:00 UTC',
+      invitedByUid: USER_A_UID,
+      invitedByName: `Dr. ${USER_A_UID}`,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    ownerBatch.set(doc(dbA, 'clinics', CLINIC_A, 'activities', 'ACT-SINV-1301'), {
+      id: 'ACT-SINV-1301',
+      clinicId: CLINIC_A,
+      timestamp: '2026-12-17 09:00 UTC',
+      type: 'note',
+      title: 'Staff invitation created',
+      detail: 'Invited bob@example.org as clinician',
+      createdByUid: USER_A_UID,
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(ownerBatch.commit());
+
+    // List denied on staffPublicInvites for everyone; unauthenticated & wrong-email get denied
+    await assertFails(getDocs(collection(unauthDb, 'staffPublicInvites')));
+    await assertFails(getDocs(collection(dbA, 'staffPublicInvites')));
+    await assertFails(getDoc(doc(unauthDb, 'staffPublicInvites', tokenHash)));
+
+    const wrongUserDb = testEnv
+      .authenticatedContext('uid-alice', { email: 'alice@example.org', email_verified: true })
+      .firestore();
+    await assertFails(getDoc(doc(wrongUserDb, 'staffPublicInvites', tokenHash)));
+
+    // Non-owner Clinic A staff cannot read staffInvitations
+    await assertFails(getDoc(doc(staffDb, 'clinics', CLINIC_A, 'staffInvitations', invId)));
+
+    // Matching verified invitee can read staffPublicInvites/{tokenHash} while Pending
+    const bobDb = testEnv
+      .authenticatedContext('uid-bob', { email: 'bob@example.org', email_verified: true })
+      .firestore();
+    await assertSucceeds(getDoc(doc(bobDb, 'staffPublicInvites', tokenHash)));
+    await assertFails(getDoc(doc(bobDb, 'clinics', CLINIC_A, 'staffInvitations', invId)));
+
+    // Non-owner cannot revoke; owner can atomically revoke
+    const nonOwnerRevoke = writeBatch(staffDb);
+    nonOwnerRevoke.update(doc(staffDb, 'staffPublicInvites', tokenHash), {
+      status: 'Revoked',
+      updatedAt: serverTimestamp(),
+    });
+    nonOwnerRevoke.update(doc(staffDb, 'clinics', CLINIC_A, 'staffInvitations', invId), {
+      status: 'Revoked',
+      revokedByUid: STAFF_A_UID,
+      revokedAtLabel: '2026-12-17 09:05 UTC',
+      revokedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertFails(nonOwnerRevoke.commit());
+
+    const ownerRevoke = writeBatch(dbA);
+    ownerRevoke.update(doc(dbA, 'staffPublicInvites', tokenHash), {
+      status: 'Revoked',
+      updatedAt: serverTimestamp(),
+    });
+    ownerRevoke.update(doc(dbA, 'clinics', CLINIC_A, 'staffInvitations', invId), {
+      status: 'Revoked',
+      revokedByUid: USER_A_UID,
+      revokedAtLabel: '2026-12-17 09:05 UTC',
+      revokedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(ownerRevoke.commit());
+
+    // After revocation, invitee can no longer read staffPublicInvites
+    await assertFails(getDoc(doc(bobDb, 'staffPublicInvites', tokenHash)));
+  });
+
+  it('14. Phase 6A Staff Join: verified invitee atomically joins via 5-doc batch; mismatch, expired, replay, and clinic-switch attempts fail', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const dbA = ctxA.firestore();
+
+    // Seed an existing Clinic B owner whose verified email matches an invite to test single-clinic lock
+    await seedClinicWithOwner(USER_B_UID, 'existing-user@example.org', CLINIC_B);
+
+    const expiresFuture = Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const bobTokenHash = sha256Hex('bob-join-secret-token-1401');
+    const bobInvId = 'SINV-1401';
+
+    const seedBobInvite = writeBatch(dbA);
+    seedBobInvite.set(doc(dbA, 'staffPublicInvites', bobTokenHash), {
+      tokenHash: bobTokenHash,
+      invitationId: bobInvId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'bob@example.org',
+      role: 'clinician',
+      invitedByUid: USER_A_UID,
+      status: 'Pending',
+      expiresAt: expiresFuture,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    seedBobInvite.set(doc(dbA, 'clinics', CLINIC_A, 'staffInvitations', bobInvId), {
+      id: bobInvId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'bob@example.org',
+      role: 'clinician',
+      tokenHash: bobTokenHash,
+      status: 'Pending',
+      expiresAt: expiresFuture,
+      createdAtLabel: '2026-12-17 09:00 UTC',
+      invitedByUid: USER_A_UID,
+      invitedByName: `Dr. ${USER_A_UID}`,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(seedBobInvite.commit());
+
+    // Wrong email cannot accept Bob's invitation
+    const aliceDb = testEnv
+      .authenticatedContext('uid-alice', { email: 'alice@example.org', email_verified: true })
+      .firestore();
+    const aliceJoin = writeBatch(aliceDb);
+    aliceJoin.update(doc(aliceDb, 'staffPublicInvites', bobTokenHash), {
+      status: 'Accepted',
+      updatedAt: serverTimestamp(),
+    });
+    aliceJoin.update(doc(aliceDb, 'clinics', CLINIC_A, 'staffInvitations', bobInvId), {
+      status: 'Accepted',
+      acceptedByUid: 'uid-alice',
+      acceptedAtLabel: '2026-12-17 09:10 UTC',
+      acceptedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    aliceJoin.set(doc(aliceDb, 'clinics', CLINIC_A, 'members', 'uid-alice'), {
+      uid: 'uid-alice',
+      clinicId: CLINIC_A,
+      email: 'alice@example.org',
+      displayName: 'Alice Wrong',
+      role: 'clinician',
+      status: 'active',
+      joinedAt: serverTimestamp(),
+      invitedByUid: USER_A_UID,
+      updatedAt: serverTimestamp(),
+      invitationId: bobInvId,
+    });
+    aliceJoin.set(doc(aliceDb, 'users', 'uid-alice'), {
+      uid: 'uid-alice',
+      email: 'alice@example.org',
+      displayName: 'Alice Wrong',
+      clinicId: CLINIC_A,
+      role: 'clinician',
+      specialty: 'Diabetes Care',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertFails(aliceJoin.commit());
+
+    // Existing user who already belongs to Clinic B cannot join Clinic A even with matching invited email
+    const existingTokenHash = sha256Hex('existing-user-invite-1402');
+    const existingInvId = 'SINV-1402';
+    const seedExistingInv = writeBatch(dbA);
+    seedExistingInv.set(doc(dbA, 'staffPublicInvites', existingTokenHash), {
+      tokenHash: existingTokenHash,
+      invitationId: existingInvId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'existing-user@example.org',
+      role: 'staff',
+      invitedByUid: USER_A_UID,
+      status: 'Pending',
+      expiresAt: expiresFuture,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    seedExistingInv.set(doc(dbA, 'clinics', CLINIC_A, 'staffInvitations', existingInvId), {
+      id: existingInvId,
+      clinicId: CLINIC_A,
+      clinicName: `Clinic ${CLINIC_A}`,
+      invitedEmail: 'existing-user@example.org',
+      role: 'staff',
+      tokenHash: existingTokenHash,
+      status: 'Pending',
+      expiresAt: expiresFuture,
+      createdAtLabel: '2026-12-17 09:00 UTC',
+      invitedByUid: USER_A_UID,
+      invitedByName: `Dr. ${USER_A_UID}`,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(seedExistingInv.commit());
+
+    const existingUserDb = testEnv
+      .authenticatedContext(USER_B_UID, {
+        email: 'existing-user@example.org',
+        email_verified: true,
+      })
+      .firestore();
+    const switchBatch = writeBatch(existingUserDb);
+    switchBatch.update(doc(existingUserDb, 'staffPublicInvites', existingTokenHash), {
+      status: 'Accepted',
+      updatedAt: serverTimestamp(),
+    });
+    switchBatch.update(doc(existingUserDb, 'clinics', CLINIC_A, 'staffInvitations', existingInvId), {
+      status: 'Accepted',
+      acceptedByUid: USER_B_UID,
+      acceptedAtLabel: '2026-12-17 09:12 UTC',
+      acceptedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    switchBatch.set(doc(existingUserDb, 'clinics', CLINIC_A, 'members', USER_B_UID), {
+      uid: USER_B_UID,
+      clinicId: CLINIC_A,
+      email: 'existing-user@example.org',
+      displayName: 'Clinic B Owner',
+      role: 'staff',
+      status: 'active',
+      joinedAt: serverTimestamp(),
+      invitedByUid: USER_A_UID,
+      updatedAt: serverTimestamp(),
+      invitationId: existingInvId,
+    });
+    await assertFails(switchBatch.commit());
+
+    // Valid 5-doc atomic join by Bob (staffPublicInvites + staffInvitations + members + users + activities)
+    const bobDb = testEnv
+      .authenticatedContext('uid-bob', { email: 'bob@example.org', email_verified: true })
+      .firestore();
+    const bobJoin = writeBatch(bobDb);
+    bobJoin.update(doc(bobDb, 'staffPublicInvites', bobTokenHash), {
+      status: 'Accepted',
+      updatedAt: serverTimestamp(),
+    });
+    bobJoin.update(doc(bobDb, 'clinics', CLINIC_A, 'staffInvitations', bobInvId), {
+      status: 'Accepted',
+      acceptedByUid: 'uid-bob',
+      acceptedAtLabel: '2026-12-17 09:15 UTC',
+      acceptedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    bobJoin.set(doc(bobDb, 'clinics', CLINIC_A, 'members', 'uid-bob'), {
+      uid: 'uid-bob',
+      clinicId: CLINIC_A,
+      email: 'bob@example.org',
+      displayName: 'Dr. Bob Lee',
+      role: 'clinician',
+      status: 'active',
+      joinedAt: serverTimestamp(),
+      invitedByUid: USER_A_UID,
+      updatedAt: serverTimestamp(),
+      invitationId: bobInvId,
+    });
+    bobJoin.set(doc(bobDb, 'users', 'uid-bob'), {
+      uid: 'uid-bob',
+      email: 'bob@example.org',
+      displayName: 'Dr. Bob Lee',
+      clinicId: CLINIC_A,
+      role: 'clinician',
+      specialty: 'Diabetes & Follow-Up Care',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    bobJoin.set(doc(bobDb, 'clinics', CLINIC_A, 'activities', 'ACT-JOIN-BOB'), {
+      id: 'ACT-JOIN-BOB',
+      clinicId: CLINIC_A,
+      timestamp: '2026-12-17 09:15 UTC',
+      type: 'note',
+      title: 'Staff invitation accepted',
+      detail: 'Dr. Bob Lee (bob@example.org) joined as clinician',
+      createdByUid: 'uid-bob',
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(bobJoin.commit());
+
+    // Duplicate replay attempt on Bob's accepted invite fails
+    const replayBatch = writeBatch(bobDb);
+    replayBatch.update(doc(bobDb, 'staffPublicInvites', bobTokenHash), {
+      status: 'Accepted',
+      updatedAt: serverTimestamp(),
+    });
+    await assertFails(replayBatch.commit());
+
+    // Bob now has clinic patient access, but not owner-only clinic settings or staffInvitations access
+    await assertSucceeds(
+      setDoc(
+        doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-1401'),
+        buildPatientPayload(CLINIC_A, 'MF-1401', USER_A_UID)
+      )
+    );
+    await assertSucceeds(getDoc(doc(bobDb, 'clinics', CLINIC_A, 'patients', 'MF-1401')));
+    await assertFails(getDoc(doc(bobDb, 'clinics', CLINIC_A, 'staffInvitations', bobInvId)));
+    await assertFails(
+      updateDoc(doc(bobDb, 'clinics', CLINIC_A), {
+        clinicName: 'Renamed By Non-Owner',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Expired staff invitation cannot be accepted even by matching verified email
+    const expiredTokenHash = sha256Hex('expired-staff-invite-1403');
+    const expiredInvId = 'SINV-1403';
+    await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+      const adminDb = adminCtx.firestore();
+      await setDoc(doc(adminDb, 'staffPublicInvites', expiredTokenHash), {
+        tokenHash: expiredTokenHash,
+        invitationId: expiredInvId,
+        clinicId: CLINIC_A,
+        clinicName: `Clinic ${CLINIC_A}`,
+        invitedEmail: 'carol@example.org',
+        role: 'staff',
+        invitedByUid: USER_A_UID,
+        status: 'Pending',
+        expiresAt: Timestamp.fromMillis(Date.now() - 60_000),
+        createdAt: Timestamp.fromMillis(Date.now() - 120_000),
+        updatedAt: Timestamp.fromMillis(Date.now() - 120_000),
+      });
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'staffInvitations', expiredInvId), {
+        id: expiredInvId,
+        clinicId: CLINIC_A,
+        clinicName: `Clinic ${CLINIC_A}`,
+        invitedEmail: 'carol@example.org',
+        role: 'staff',
+        tokenHash: expiredTokenHash,
+        status: 'Pending',
+        expiresAt: Timestamp.fromMillis(Date.now() - 60_000),
+        createdAtLabel: '2026-12-16 09:00 UTC',
+        invitedByUid: USER_A_UID,
+        invitedByName: `Dr. ${USER_A_UID}`,
+        createdAt: Timestamp.fromMillis(Date.now() - 120_000),
+        updatedAt: Timestamp.fromMillis(Date.now() - 120_000),
+      });
+    });
+
+    const carolDb = testEnv
+      .authenticatedContext('uid-carol', { email: 'carol@example.org', email_verified: true })
+      .firestore();
+    await assertFails(getDoc(doc(carolDb, 'staffPublicInvites', expiredTokenHash)));
+  });
+
+  it('15. Phase 6A Roles & Revocation: owner updates member role + syncs users profile, owner self-revocation blocked, and revoked member loses access', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const dbA = ctxA.firestore();
+
+    await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+      const adminDb = adminCtx.firestore();
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        uid: STAFF_A_UID,
+        clinicId: CLINIC_A,
+        email: 'staff@example.org',
+        displayName: 'Staff Coordinator',
+        role: 'clinician',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(adminDb, 'users', STAFF_A_UID), {
+        uid: STAFF_A_UID,
+        email: 'staff@example.org',
+        displayName: 'Staff Coordinator',
+        clinicId: CLINIC_A,
+        role: 'clinician',
+        specialty: 'Care Coordination',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(
+        doc(adminDb, 'clinics', CLINIC_A, 'patients', 'MF-1501'),
+        buildPatientPayload(CLINIC_A, 'MF-1501', USER_A_UID)
+      );
+    });
+
+    const staffDb = testEnv
+      .authenticatedContext(STAFF_A_UID, { email: 'staff@example.org', email_verified: true })
+      .firestore();
+
+    // Non-owner cannot change member roles
+    await assertFails(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        role: 'staff',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Owner atomically updates member role + syncs /users/{uid}.role
+    const roleSyncBatch = writeBatch(dbA);
+    roleSyncBatch.update(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+      role: 'staff',
+      updatedAt: serverTimestamp(),
+    });
+    roleSyncBatch.update(doc(dbA, 'users', STAFF_A_UID), {
+      role: 'staff',
+      updatedAt: serverTimestamp(),
+    });
+    roleSyncBatch.set(doc(dbA, 'clinics', CLINIC_A, 'activities', 'ACT-ROLE-1501'), {
+      id: 'ACT-ROLE-1501',
+      clinicId: CLINIC_A,
+      timestamp: '2026-12-17 09:20 UTC',
+      type: 'note',
+      title: 'Member role changed',
+      detail: 'Changed Staff Coordinator from clinician to staff',
+      createdByUid: USER_A_UID,
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(roleSyncBatch.commit());
+
+    // Owner cannot revoke or delete themselves
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'members', USER_A_UID), {
+        status: 'revoked',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'members', USER_A_UID)));
+
+    // Owner revokes staff member -> immediate loss of access + cannot self-reactivate
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        status: 'revoked',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(getDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-1501')));
+    await assertFails(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Owner reactivates staff member -> access restored
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(getDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-1501')));
+  });
 });
+
 

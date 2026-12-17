@@ -19,6 +19,16 @@ import {
   submitPortalCheckIn,
 } from './server/portalService.ts';
 import { SlidingWindowRateLimiter } from './server/rateLimit.ts';
+import {
+  acceptStaffInvitation,
+  createStaffInvitation,
+  listTeamOverview,
+  reactivateTeamMember,
+  revokeStaffInvitation,
+  revokeTeamMember,
+  updateTeamMemberRole,
+  validateStaffJoinSession,
+} from './server/staffService.ts';
 
 const require = createRequire(import.meta.url);
 const firebaseConfig = require('./firebase-applet-config.json') as {
@@ -42,6 +52,8 @@ const defaultRestClient = new HttpFirestoreRestClient({
 export interface VerifiedClinicianToken {
   uid: string;
   email_verified?: boolean;
+  email?: string;
+  name?: string;
 }
 
 export interface PortalAppDependencies {
@@ -133,6 +145,11 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
     next();
   });
 
+  app.use('/api/team', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   app.use(express.json({ limit: '32kb' }));
 
   // Reject malformed or oversized JSON cleanly without leaking stack traces
@@ -165,7 +182,13 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
 
   async function authenticateClinician(
     req: express.Request
-  ): Promise<{ uid: string; emailVerified: boolean; idToken: string } | null> {
+  ): Promise<{
+    uid: string;
+    emailVerified: boolean;
+    email: string;
+    name: string;
+    idToken: string;
+  } | null> {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return null;
@@ -181,6 +204,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return {
         uid: decoded.uid,
         emailVerified: decoded.email_verified === true,
+        email: typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '',
+        name: typeof decoded.name === 'string' ? decoded.name.trim() : '',
         idToken,
       };
     } catch {
@@ -535,6 +560,437 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
 
     try {
       const result = await submitPortalCheckIn(restClient, req.body);
+      return res.status(201).json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Clinic Route: Team Overview (Active Members & Owner-Only Invitations)
+  app.get('/api/team/overview', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    try {
+      const clinicId = typeof req.query.clinicId === 'string' ? req.query.clinicId : '';
+      const overview = await listTeamOverview(restClient, {
+        clinicId,
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(overview);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Owner Route: Create Staff Invitation
+  app.post('/api/team/invitations', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required before creating staff invitations.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    const allowedKeys = new Set(['clinicId', 'invitedEmail', 'role', 'expiresAt']);
+    if (Object.keys(req.body).some((key) => !allowedKeys.has(key))) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in staff invitation request.',
+      });
+    }
+
+    try {
+      const result = await createStaffInvitation(restClient, {
+        clinicId: String(req.body.clinicId ?? ''),
+        invitedEmail: String(req.body.invitedEmail ?? ''),
+        role: String(req.body.role ?? '') as 'clinician' | 'staff',
+        expiresAt: String(req.body.expiresAt ?? ''),
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.status(201).json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Owner Route: Revoke Staff Invitation
+  app.post('/api/team/invitations/:invitationId/revoke', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    if (Object.keys(req.body).some((key) => key !== 'clinicId')) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in staff invitation revocation request.',
+      });
+    }
+
+    try {
+      const result = await revokeStaffInvitation(restClient, {
+        clinicId: String(req.body.clinicId ?? ''),
+        invitationId: String(req.params.invitationId ?? ''),
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Owner Route: Update Team Member Role
+  app.patch('/api/team/members/:memberId/role', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    const allowedKeys = new Set(['clinicId', 'role']);
+    if (Object.keys(req.body).some((key) => !allowedKeys.has(key))) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in member role update request.',
+      });
+    }
+
+    try {
+      const result = await updateTeamMemberRole(restClient, {
+        clinicId: String(req.body.clinicId ?? ''),
+        memberId: String(req.params.memberId ?? ''),
+        role: String(req.body.role ?? '') as 'clinician' | 'staff',
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Owner Route: Revoke Team Member Access
+  app.post('/api/team/members/:memberId/revoke', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    if (Object.keys(req.body).some((key) => key !== 'clinicId')) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in member revocation request.',
+      });
+    }
+
+    try {
+      const result = await revokeTeamMember(restClient, {
+        clinicId: String(req.body.clinicId ?? ''),
+        memberId: String(req.params.memberId ?? ''),
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Owner Route: Reactivate Team Member Access
+  app.post('/api/team/members/:memberId/reactivate', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    if (Object.keys(req.body).some((key) => key !== 'clinicId')) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in member reactivation request.',
+      });
+    }
+
+    try {
+      const result = await reactivateTeamMember(restClient, {
+        clinicId: String(req.body.clinicId ?? ''),
+        memberId: String(req.params.memberId ?? ''),
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Invitee Route: Validate Email-Bound Staff Invitation Session
+  app.post('/api/team/join/session', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`join-ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Please sign in with your Google account to view this staff invitation.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'A verified Google account email is required to join a clinic.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`join-uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    if (Object.keys(req.body).some((key) => key !== 'token')) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in staff invitation lookup request.',
+      });
+    }
+
+    const token = req.body.token;
+    if (isValidRawTokenFormat(token)) {
+      const tokenHashPrefix = hashPortalToken(token).slice(0, 24);
+      const tokCheck = publicTokenLimiter.check(`join-session-tok:${tokenHashPrefix}`);
+      if (!tokCheck.allowed) {
+        return sendRateLimitExceeded(res, tokCheck.retryAfterSeconds);
+      }
+    }
+
+    try {
+      const context = await validateStaffJoinSession(restClient, {
+        rawToken: token,
+        uid: caller.uid,
+        email: caller.email,
+        emailVerified: caller.emailVerified,
+        idToken: caller.idToken,
+      });
+      return res.json(context);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Invitee Route: Atomically Accept Staff Invitation
+  app.post('/api/team/join/accept', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`join-accept-ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Please sign in with your Google account to accept this staff invitation.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'A verified Google account email is required to join a clinic.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`join-accept-uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+    const allowedAcceptKeys = new Set(['token', 'displayName', 'specialty']);
+    if (Object.keys(req.body).some((key) => !allowedAcceptKeys.has(key))) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in staff invitation acceptance request.',
+      });
+    }
+
+    const token = req.body.token;
+    if (isValidRawTokenFormat(token)) {
+      const tokenHashPrefix = hashPortalToken(token).slice(0, 24);
+      const tokCheck = publicTokenLimiter.check(`join-accept-tok:${tokenHashPrefix}`);
+      if (!tokCheck.allowed) {
+        return sendRateLimitExceeded(res, tokCheck.retryAfterSeconds);
+      }
+    }
+
+    try {
+      const result = await acceptStaffInvitation(restClient, {
+        rawToken: token,
+        uid: caller.uid,
+        email: caller.email,
+        emailVerified: caller.emailVerified,
+        displayName: req.body.displayName ?? caller.name,
+        specialty: req.body.specialty,
+        idToken: caller.idToken,
+      });
       return res.status(201).json(result);
     } catch (err) {
       return handlePortalRouteError(res, err);

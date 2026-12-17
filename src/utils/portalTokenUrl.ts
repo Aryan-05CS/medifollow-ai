@@ -78,3 +78,44 @@ export function buildPortalShareUrl(origin: string, backendPortalUrl: string): s
     : `/${backendPortalUrl}`;
   return `${cleanOrigin}${normalizedPath}`;
 }
+
+export const JOIN_PATH = '/join';
+
+export function isJoinPath(pathname: string): boolean {
+  return pathname === JOIN_PATH || pathname === `${JOIN_PATH}/`;
+}
+
+export function readJoinRouteFromLocation(locationLike: PortalLocationLike): {
+  active: boolean;
+  token: string;
+} {
+  if (!isJoinPath(locationLike.pathname)) {
+    return { active: false, token: '' };
+  }
+  return {
+    active: true,
+    token: extractPortalTokenFromHash(locationLike.hash),
+  };
+}
+
+export function clearJoinTokenFromAddressBar(win: PortalHistoryWindowLike): boolean {
+  if (!isJoinPath(win.location.pathname)) {
+    return false;
+  }
+  const hasFragment = Boolean(win.location.hash);
+  const hasQuery = Boolean(win.location.search);
+  if (!hasFragment && !hasQuery) {
+    return false;
+  }
+  win.history.replaceState({}, '', JOIN_PATH);
+  return true;
+}
+
+export function buildJoinShareUrl(origin: string, backendJoinUrl: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const normalizedPath = backendJoinUrl.startsWith('/')
+    ? backendJoinUrl
+    : `/${backendJoinUrl}`;
+  return `${cleanOrigin}${normalizedPath}`;
+}
+

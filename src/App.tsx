@@ -16,12 +16,13 @@ import {
   Plus,
   Settings as SettingsIcon,
   ShieldCheck,
+  UserCog,
   UserSquare2,
   Users,
   X,
 } from 'lucide-react';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
   ActivityItem,
   Appointment,
@@ -46,10 +47,11 @@ import {
   createPatientDoc,
   deleteAppointmentDoc,
   deletePatientCascadeDoc,
-  fetchClinicSettings,
+  fetchClinicWorkspaceContext,
   fetchUserClinicProfile,
   markCheckInReviewedDoc,
   resetClinicSampleRecords,
+  syncUserProfileRole,
   updateAppointmentDoc,
   updateClinicSettingsDoc,
   updatePatientDoc,
@@ -64,6 +66,8 @@ import { PatientCheckInView } from './components/PatientCheckInView';
 import { PatientPortalView } from './components/PatientPortalView';
 import { PortalReviewView } from './components/PortalReviewView';
 import { PublicPatientPortalView } from './components/PublicPatientPortalView';
+import { JoinClinicView } from './components/JoinClinicView';
+import { TeamManagementView } from './components/TeamManagementView';
 import { FollowUpTrackingView } from './components/FollowUpTrackingView';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
@@ -75,8 +79,11 @@ import {
   requestRevokePortalInvitation,
 } from './services/portalClient';
 import {
+  clearJoinTokenFromAddressBar,
   clearPortalTokenFromAddressBar,
+  isJoinPath,
   isPortalPath,
+  readJoinRouteFromLocation,
   readPortalRouteFromLocation,
 } from './utils/portalTokenUrl';
 
@@ -94,6 +101,7 @@ const NAV_ITEMS: Array<{
   { id: 'portal-review', label: 'Portal Review', icon: Inbox },
   { id: 'tracking', label: 'Follow-Up Tracking', icon: ListChecks },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
+  { id: 'team', label: 'Team & Access', icon: UserCog },
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
 
@@ -107,6 +115,7 @@ const MODULE_DESCRIPTIONS: Record<ModuleId, string> = {
   'portal-review': 'Inspect pending patient portal check-ins, import verified answers, or dismiss pending queue items',
   tracking: 'Follow-up workflow tracking across upcoming, overdue, and contact queues',
   reports: 'Operational follow-up completion metrics, print preview, and CSV export',
+  team: 'Clinic owner team directory, email-bound staff invitations, role controls, and access status',
   settings: 'Clinic profile, physician identity, alert preferences, and questionnaire setup',
 };
 
@@ -136,10 +145,15 @@ export default function App() {
     if (typeof window === 'undefined') return { active: false, token: '' };
     return readPortalRouteFromLocation(window.location);
   });
+  const [joinRoute, setJoinRoute] = useState<{ active: boolean; token: string }>(() => {
+    if (typeof window === 'undefined') return { active: false, token: '' };
+    return readJoinRouteFromLocation(window.location);
+  });
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserClinicProfile | null>(null);
+  const [clinicOwnerUid, setClinicOwnerUid] = useState<string>('');
   const [profileLoading, setProfileLoading] = useState(false);
   const [onboardingSubmitting, setOnboardingSubmitting] = useState(false);
   const [authFlowError, setAuthFlowError] = useState('');
@@ -178,6 +192,7 @@ export default function App() {
 
   const resetWorkspaceState = () => {
     setUserProfile(null);
+    setClinicOwnerUid('');
     setPatients([]);
     setAppointments([]);
     setCheckIns([]);
@@ -201,25 +216,40 @@ export default function App() {
     if (typeof window === 'undefined') return;
     // Immediately strip any #token= fragment (or stray query params) from the address bar
     clearPortalTokenFromAddressBar(window);
+    clearJoinTokenFromAddressBar(window);
 
-    const syncPortalRoute = () => {
-      if (!isPortalPath(window.location.pathname)) {
+    const syncRoutes = () => {
+      if (isPortalPath(window.location.pathname)) {
+        const nextPortal = readPortalRouteFromLocation(window.location);
+        clearPortalTokenFromAddressBar(window);
+        setPortalRoute((prev) => ({
+          active: true,
+          token: nextPortal.token || prev.token,
+        }));
+        setJoinRoute({ active: false, token: '' });
+        return;
+      }
+
+      if (isJoinPath(window.location.pathname)) {
+        const nextJoin = readJoinRouteFromLocation(window.location);
+        clearJoinTokenFromAddressBar(window);
+        setJoinRoute((prev) => ({
+          active: true,
+          token: nextJoin.token || prev.token,
+        }));
         setPortalRoute({ active: false, token: '' });
         return;
       }
-      const next = readPortalRouteFromLocation(window.location);
-      clearPortalTokenFromAddressBar(window);
-      setPortalRoute((prev) => ({
-        active: true,
-        token: next.token || prev.token,
-      }));
+
+      setPortalRoute({ active: false, token: '' });
+      setJoinRoute({ active: false, token: '' });
     };
 
-    window.addEventListener('popstate', syncPortalRoute);
-    window.addEventListener('hashchange', syncPortalRoute);
+    window.addEventListener('popstate', syncRoutes);
+    window.addEventListener('hashchange', syncRoutes);
     return () => {
-      window.removeEventListener('popstate', syncPortalRoute);
-      window.removeEventListener('hashchange', syncPortalRoute);
+      window.removeEventListener('popstate', syncRoutes);
+      window.removeEventListener('hashchange', syncRoutes);
     };
   }, []);
 
@@ -259,9 +289,10 @@ export default function App() {
         const profile = await fetchUserClinicProfile(user.uid);
         setUserProfile(profile);
         if (profile) {
-          const loadedSettings = await fetchClinicSettings(profile.clinicId);
-          if (loadedSettings) {
-            setSettings(loadedSettings);
+          const ctx = await fetchClinicWorkspaceContext(profile.clinicId);
+          if (ctx) {
+            setSettings(ctx.settings);
+            setClinicOwnerUid(ctx.ownerUid);
           }
         }
       } catch (err) {
@@ -281,7 +312,13 @@ export default function App() {
   const activeClinicId = userProfile?.clinicId ?? null;
 
   useEffect(() => {
-    if (portalRoute.active || !authReady || !firebaseUser || !activeClinicId) {
+    if (
+      portalRoute.active ||
+      joinRoute.active ||
+      !authReady ||
+      !firebaseUser ||
+      !activeClinicId
+    ) {
       return;
     }
 
@@ -409,14 +446,57 @@ export default function App() {
       (error) => handleListenerFailure(error, activitiesPath)
     );
 
+    const clinicDocPath = `clinics/${activeClinicId}`;
+    const unsubClinic = onSnapshot(
+      doc(db, 'clinics', activeClinicId),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as ClinicSettings & { ownerUid?: string };
+        setSettings(data);
+        if (typeof data.ownerUid === 'string') {
+          setClinicOwnerUid(data.ownerUid);
+        }
+      },
+      (error) => handleListenerFailure(error, clinicDocPath)
+    );
+
+    const memberDocPath = `clinics/${activeClinicId}/members/${firebaseUser.uid}`;
+    const unsubMember = onSnapshot(
+      doc(db, 'clinics', activeClinicId, 'members', firebaseUser.uid),
+      (snap) => {
+        if (!snap.exists()) {
+          setListenerError('Your clinic membership record was not found.');
+          setDataLoading(false);
+          return;
+        }
+        const memberData = snap.data() as { status?: string; role?: 'clinician' | 'staff' };
+        if (memberData.status !== 'active') {
+          setListenerError('Your clinic membership access has been revoked by the clinic owner.');
+          setDataLoading(false);
+          return;
+        }
+        const liveRole = memberData.role === 'staff' ? 'staff' : 'clinician';
+        setUserProfile((prev) => {
+          if (!prev || prev.role === liveRole) return prev;
+          void syncUserProfileRole(firebaseUser.uid, liveRole).catch(() => {
+            // Best-effort client profile alignment
+          });
+          return { ...prev, role: liveRole };
+        });
+      },
+      (error) => handleListenerFailure(error, memberDocPath)
+    );
+
     return () => {
       unsubPatients();
       unsubAppointments();
       unsubCheckIns();
       unsubInvitations();
       unsubActivities();
+      unsubClinic();
+      unsubMember();
     };
-  }, [portalRoute.active, authReady, firebaseUser, activeClinicId]);
+  }, [portalRoute.active, joinRoute.active, authReady, firebaseUser, activeClinicId]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -501,6 +581,7 @@ export default function App() {
         ...input,
       });
       setSettings(result.settings);
+      setClinicOwnerUid(result.ownerUid);
       setUserProfile(result.profile);
       showFeedback(
         'success',
@@ -1232,6 +1313,44 @@ export default function App() {
     );
   }
 
+  // Verified Email-Bound Staff Invitation Acceptance route (/join#token=...)
+  if (joinRoute.active) {
+    return (
+      <JoinClinicView
+        initialToken={joinRoute.token}
+        authReady={authReady}
+        firebaseUser={firebaseUser}
+        userProfile={userProfile}
+        profileLoading={profileLoading}
+        onJoinCompleted={async () => {
+          const current = auth.currentUser;
+          if (current) {
+            const loadedProfile = await fetchUserClinicProfile(current.uid);
+            setUserProfile(loadedProfile);
+            if (loadedProfile) {
+              const ctx = await fetchClinicWorkspaceContext(loadedProfile.clinicId);
+              if (ctx) {
+                setSettings(ctx.settings);
+                setClinicOwnerUid(ctx.ownerUid);
+              }
+            }
+          }
+          if (typeof window !== 'undefined') {
+            window.history.pushState({}, '', '/');
+          }
+          setJoinRoute({ active: false, token: '' });
+          showFeedback('success', 'Welcome to your clinic team workspace.');
+        }}
+        onExitJoin={() => {
+          if (typeof window !== 'undefined') {
+            window.history.pushState({}, '', '/');
+          }
+          setJoinRoute({ active: false, token: '' });
+        }}
+      />
+    );
+  }
+
   // Auth loading state
   if (!authReady || profileLoading) {
     return (
@@ -1302,6 +1421,9 @@ export default function App() {
     patients.find((p) => p.id === selectedPatientId) ?? patients[0] ?? null;
   const currentNavLabel =
     NAV_ITEMS.find((n) => n.id === activeModule)?.label ?? 'Dashboard';
+  const isClinicOwner = Boolean(
+    clinicOwnerUid && firebaseUser && clinicOwnerUid === firebaseUser.uid
+  );
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
@@ -1397,7 +1519,12 @@ export default function App() {
                 {userProfile.displayName}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                {userProfile.email}
+                {isClinicOwner
+                  ? 'Owner'
+                  : userProfile.role === 'clinician'
+                    ? 'Clinician'
+                    : 'Staff'}{' '}
+                · {userProfile.email}
               </div>
             </div>
           </button>
@@ -1682,9 +1809,19 @@ export default function App() {
                 />
               )}
 
+              {activeModule === 'team' && (
+                <TeamManagementView
+                  clinicId={userProfile.clinicId}
+                  currentUid={firebaseUser.uid}
+                  currentUserEmail={userProfile.email}
+                  onActionFeedback={showFeedback}
+                />
+              )}
+
               {activeModule === 'settings' && (
                 <SettingsView
                   clinicId={userProfile.clinicId}
+                  isClinicOwner={isClinicOwner}
                   settings={settings}
                   onUpdateSettings={handleUpdateSettings}
                   onRequestResetDemoData={handleRequestResetDemoData}

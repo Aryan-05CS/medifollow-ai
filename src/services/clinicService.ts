@@ -60,25 +60,50 @@ export async function fetchUserClinicProfile(
   }
 }
 
-export async function fetchClinicSettings(
+export async function fetchClinicWorkspaceContext(
   clinicId: string
-): Promise<ClinicSettings | null> {
+): Promise<{ settings: ClinicSettings; ownerUid: string } | null> {
   const path = `clinics/${clinicId}`;
   try {
     const snap = await getDoc(doc(db, 'clinics', clinicId));
     if (!snap.exists()) return null;
     const data = snap.data();
     return {
-      clinicName: data.clinicName,
-      clinicLocation: data.clinicLocation,
-      clinicPhone: data.clinicPhone,
-      primaryDoctor: data.primaryDoctor,
-      staffDoctors: data.staffDoctors,
-      notifications: data.notifications,
-      questionnaire: data.questionnaire,
+      ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : '',
+      settings: {
+        clinicName: data.clinicName,
+        clinicLocation: data.clinicLocation,
+        clinicPhone: data.clinicPhone,
+        primaryDoctor: data.primaryDoctor,
+        staffDoctors: data.staffDoctors,
+        notifications: data.notifications,
+        questionnaire: data.questionnaire,
+      },
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchClinicSettings(
+  clinicId: string
+): Promise<ClinicSettings | null> {
+  const ctx = await fetchClinicWorkspaceContext(clinicId);
+  return ctx ? ctx.settings : null;
+}
+
+export async function syncUserProfileRole(
+  uid: string,
+  role: 'clinician' | 'staff'
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      role,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -89,14 +114,14 @@ export async function createClinicWorkspace(params: {
   role: 'clinician' | 'staff';
   specialty: string;
   seedSampleData: boolean;
-}): Promise<{ profile: UserClinicProfile; settings: ClinicSettings }> {
+}): Promise<{ profile: UserClinicProfile; settings: ClinicSettings; ownerUid: string }> {
   const { user, clinicId, clinicName, role, specialty, seedSampleData } = params;
   const cleanClinicId = sanitizeId(clinicId);
   const displayName = clampStr(
     user.displayName || user.email?.split('@')[0] || 'Clinic Clinician',
     120
   );
-  const userEmail = clampStr(user.email || 'clinician@example.org', 160);
+  const userEmail = clampStr((user.email || 'clinician@example.org').toLowerCase(), 160);
 
   const settingsPayload: ClinicSettings = {
     ...initialSettings,
@@ -132,10 +157,13 @@ export async function createClinicWorkspace(params: {
   setupBatch.set(memberRef, {
     uid: user.uid,
     clinicId: cleanClinicId,
+    email: userEmail,
     displayName,
     role,
     status: 'active',
+    invitedByUid: user.uid,
     joinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   });
 
   setupBatch.set(userRef, {
@@ -161,6 +189,7 @@ export async function createClinicWorkspace(params: {
   }
 
   return {
+    ownerUid: user.uid,
     profile: {
       uid: user.uid,
       email: userEmail,

@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Check, Lock, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { ClinicSettings, QuestionnaireQuestion } from '../types';
 
 interface SettingsViewProps {
   clinicId: string;
+  isClinicOwner?: boolean;
   settings: ClinicSettings;
   onUpdateSettings: (updated: ClinicSettings) => Promise<boolean> | boolean | void;
   onRequestResetDemoData: () => void;
@@ -11,6 +12,7 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   clinicId,
+  isClinicOwner = true,
   settings,
   onUpdateSettings,
   onRequestResetDemoData,
@@ -47,6 +49,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveAll = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isClinicOwner) {
+      setErrorMsg('Only the clinic owner can update workspace settings.');
+      return;
+    }
     if (!clinicName.trim() || !doctorName.trim()) {
       setErrorMsg('Clinic name and primary clinician name cannot be empty.');
       return;
@@ -124,6 +130,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <form onSubmit={handleSaveAll} noValidate className="space-y-6 max-w-5xl">
+      {!isClinicOwner && (
+        <div className="flex items-start gap-2.5 px-4 py-3 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-xl">
+          <Lock className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+          <span>
+            Workspace settings and sample data restoration are restricted to the clinic owner.
+            You can view the current configuration below.
+          </span>
+        </div>
+      )}
       {errorMsg && (
         <div className="px-4 py-3 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl">
           {errorMsg}
@@ -407,24 +422,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Firestore under Clinic ID <span className="font-mono text-slate-700">{clinicId}</span>.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onRequestResetDemoData}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Restore Sample Data</span>
-        </button>
+        {isClinicOwner && (
+          <button
+            type="button"
+            onClick={onRequestResetDemoData}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Restore Sample Data</span>
+          </button>
+        )}
       </div>
 
-      <div className="flex justify-end">
-        <button
-          type="submit"
-          className="px-5 py-2.5 text-xs font-medium text-white bg-navy-900 rounded-lg hover:bg-navy-800 transition-colors whitespace-nowrap"
-        >
-          Save Prototype Settings
-        </button>
-      </div>
+      {isClinicOwner && (
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            className="px-5 py-2.5 text-xs font-medium text-white bg-navy-900 rounded-lg hover:bg-navy-800 transition-colors whitespace-nowrap"
+          >
+            Save Prototype Settings
+          </button>
+        </div>
+      )}
     </form>
   );
 };

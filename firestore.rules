@@ -37,6 +37,22 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function hasVerifiedAuthEmail() {
+      return isSignedIn()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 160;
+    }
+
+    function isValidNormalizedEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 160
+        && email == email.lower()
+        && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
     function isClinicMember(clinicId) {
       return isSignedIn()
         && isValidId(clinicId)
@@ -103,7 +119,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'clinicId', 'role', 'specialty', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'email', 'displayName', 'clinicId', 'role', 'specialty', 'createdAt', 'updatedAt'])
         && data.uid == userId
-        && data.uid == request.auth.uid
+        && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && isValidId(data.clinicId) && data.clinicId.size() >= 3 && data.clinicId.size() <= 64
@@ -151,15 +167,19 @@ service cloud.firestore {
     }
 
     function isValidClinicMember(data, clinicId, memberId) {
-      return data.keys().hasAll(['uid', 'clinicId', 'displayName', 'role', 'status', 'joinedAt'])
-        && data.keys().hasOnly(['uid', 'clinicId', 'displayName', 'role', 'status', 'joinedAt'])
+      return data.keys().hasAll(['uid', 'clinicId', 'email', 'displayName', 'role', 'status', 'joinedAt', 'invitedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'clinicId', 'email', 'displayName', 'role', 'status', 'joinedAt', 'invitedByUid', 'updatedAt', 'invitationId'])
         && data.uid == memberId
         && isValidId(data.uid)
         && data.clinicId == clinicId
+        && isValidNormalizedEmail(data.email)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.role in ['clinician', 'staff']
         && data.status in ['active', 'revoked']
-        && data.joinedAt is timestamp;
+        && data.joinedAt is timestamp
+        && isValidId(data.invitedByUid)
+        && data.updatedAt is timestamp
+        && (!('invitationId' in data) || isValidId(data.invitationId));
     }
 
     function isValidPatient(data, clinicId, patientId) {
@@ -446,6 +466,129 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // Staff Invitation Validation Blueprints (Phase 6A)
+    // -------------------------------------------------------------------------
+    function isValidStaffPublicInvite(data, tokenHash) {
+      return data.keys().hasAll([
+          'tokenHash', 'invitationId', 'clinicId', 'clinicName',
+          'invitedEmail', 'role', 'invitedByUid', 'status', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tokenHash', 'invitationId', 'clinicId', 'clinicName',
+          'invitedEmail', 'role', 'invitedByUid', 'status', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidSha256Hex(data.tokenHash)
+        && data.tokenHash == tokenHash
+        && isValidId(data.invitationId)
+        && isValidId(data.clinicId) && data.clinicId.size() >= 3 && data.clinicId.size() <= 64
+        && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
+        && isValidNormalizedEmail(data.invitedEmail)
+        && data.role in ['clinician', 'staff']
+        && isValidId(data.invitedByUid)
+        && data.status in ['Pending', 'Accepted', 'Revoked']
+        && data.expiresAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffInvitation(data, clinicId, invitationId) {
+      return data.keys().hasAll([
+          'id', 'clinicId', 'clinicName', 'invitedEmail', 'role', 'tokenHash',
+          'status', 'expiresAt', 'createdAtLabel', 'invitedByUid', 'invitedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'clinicId', 'clinicName', 'invitedEmail', 'role', 'tokenHash',
+          'status', 'expiresAt', 'createdAtLabel', 'invitedByUid', 'invitedByName',
+          'acceptedByUid', 'acceptedAtLabel', 'acceptedAt',
+          'revokedByUid', 'revokedAtLabel', 'revokedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == invitationId
+        && isValidId(data.clinicId) && data.clinicId == clinicId
+        && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
+        && isValidNormalizedEmail(data.invitedEmail)
+        && data.role in ['clinician', 'staff']
+        && isValidSha256Hex(data.tokenHash)
+        && data.status in ['Pending', 'Accepted', 'Revoked']
+        && data.expiresAt is timestamp
+        && data.createdAtLabel is string && data.createdAtLabel.size() >= 4 && data.createdAtLabel.size() <= 40
+        && isValidId(data.invitedByUid)
+        && data.invitedByName is string && data.invitedByName.size() >= 1 && data.invitedByName.size() <= 120
+        && (!('acceptedByUid' in data) || isValidId(data.acceptedByUid))
+        && (!('acceptedAtLabel' in data) || (data.acceptedAtLabel is string && data.acceptedAtLabel.size() >= 4 && data.acceptedAtLabel.size() <= 40))
+        && (!('acceptedAt' in data) || data.acceptedAt is timestamp)
+        && (!('revokedByUid' in data) || isValidId(data.revokedByUid))
+        && (!('revokedAtLabel' in data) || (data.revokedAtLabel is string && data.revokedAtLabel.size() >= 4 && data.revokedAtLabel.size() <= 40))
+        && (!('revokedAt' in data) || data.revokedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffPublicInviteCreateSync(inc) {
+      let invAfter = getAfter(/databases/$(database)/documents/clinics/$(inc.clinicId)/staffInvitations/$(inc.invitationId)).data;
+      return invAfter.tokenHash == inc.tokenHash
+        && invAfter.clinicId == inc.clinicId
+        && invAfter.invitedEmail == inc.invitedEmail
+        && invAfter.role == inc.role
+        && invAfter.invitedByUid == inc.invitedByUid
+        && invAfter.status == 'Pending'
+        && invAfter.expiresAt == inc.expiresAt;
+    }
+
+    function isValidStaffPublicInviteAcceptSync(ext) {
+      let invAfter = getAfter(/databases/$(database)/documents/clinics/$(ext.clinicId)/staffInvitations/$(ext.invitationId)).data;
+      let memAfter = getAfter(/databases/$(database)/documents/clinics/$(ext.clinicId)/members/$(request.auth.uid)).data;
+      return invAfter.status == 'Accepted'
+        && invAfter.acceptedByUid == request.auth.uid
+        && memAfter.uid == request.auth.uid
+        && memAfter.clinicId == ext.clinicId
+        && memAfter.email == ext.invitedEmail
+        && memAfter.role == ext.role
+        && memAfter.status == 'active';
+    }
+
+    function isValidStaffInvitationCreateSync(clinicId, invitationId, inc) {
+      let pubAfter = getAfter(/databases/$(database)/documents/staffPublicInvites/$(inc.tokenHash)).data;
+      return pubAfter.clinicId == clinicId
+        && pubAfter.invitationId == invitationId
+        && pubAfter.invitedEmail == inc.invitedEmail
+        && pubAfter.role == inc.role
+        && pubAfter.invitedByUid == inc.invitedByUid
+        && pubAfter.status == 'Pending'
+        && pubAfter.expiresAt == inc.expiresAt;
+    }
+
+    function isValidStaffInvitationAcceptSync(clinicId, ext) {
+      let pubAfter = getAfter(/databases/$(database)/documents/staffPublicInvites/$(ext.tokenHash)).data;
+      let memAfter = getAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data;
+      return pubAfter.status == 'Accepted'
+        && memAfter.uid == request.auth.uid
+        && memAfter.clinicId == clinicId
+        && memAfter.email == ext.invitedEmail
+        && memAfter.role == ext.role
+        && memAfter.status == 'active';
+    }
+
+    function isValidStaffMemberInviteAccept(clinicId, memberId, inc) {
+      let invBefore = get(/databases/$(database)/documents/clinics/$(clinicId)/staffInvitations/$(inc.invitationId)).data;
+      let invAfter = getAfter(/databases/$(database)/documents/clinics/$(clinicId)/staffInvitations/$(inc.invitationId)).data;
+      let pubAfter = getAfter(/databases/$(database)/documents/staffPublicInvites/$(invBefore.tokenHash)).data;
+      return invBefore.clinicId == clinicId
+        && invBefore.status == 'Pending'
+        && request.time < invBefore.expiresAt
+        && invBefore.invitedEmail == request.auth.token.email.lower()
+        && inc.email == invBefore.invitedEmail
+        && inc.role == invBefore.role
+        && inc.invitedByUid == invBefore.invitedByUid
+        && invAfter.status == 'Accepted'
+        && invAfter.acceptedByUid == memberId
+        && pubAfter.status == 'Accepted'
+        && pubAfter.clinicId == clinicId
+        && pubAfter.invitationId == inc.invitationId;
+    }
+
+    // -------------------------------------------------------------------------
     // Legacy Token Index (Locked Down; Zero Direct Client Access)
     // -------------------------------------------------------------------------
     match /portalTokenIndex/{tokenHash} {
@@ -494,7 +637,65 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // /users/{userId} — Strict Owner-Only Profile & Assigned Clinic Reference
+    // Email-Bound Staff Invitation Lookup (Capability Hash Keyed, No Patient Data)
+    // -------------------------------------------------------------------------
+    match /staffPublicInvites/{tokenHash} {
+      allow get: if isValidSha256Hex(tokenHash)
+        && isSignedIn()
+        && resource != null
+        && (
+          isClinicOwner(existing().clinicId)
+          || (
+            hasVerifiedAuthEmail()
+            && existing().invitedEmail == request.auth.token.email.lower()
+            && existing().status == 'Pending'
+            && request.time < existing().expiresAt
+          )
+        );
+      allow list: if false;
+      allow create: if isValidSha256Hex(tokenHash)
+        && isValidStaffPublicInvite(incoming(), tokenHash)
+        && isClinicOwner(incoming().clinicId)
+        && incoming().invitedByUid == request.auth.uid
+        && incoming().status == 'Pending'
+        && incoming().expiresAt > request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isValidStaffPublicInviteCreateSync(incoming());
+      allow update: if isValidSha256Hex(tokenHash)
+        && isValidStaffPublicInvite(incoming(), tokenHash)
+        && existing().status == 'Pending'
+        && incoming().tokenHash == existing().tokenHash
+        && incoming().invitationId == existing().invitationId
+        && incoming().clinicId == existing().clinicId
+        && incoming().clinicName == existing().clinicName
+        && incoming().invitedEmail == existing().invitedEmail
+        && incoming().role == existing().role
+        && incoming().invitedByUid == existing().invitedByUid
+        && incoming().expiresAt == existing().expiresAt
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && (
+          (
+            incoming().status == 'Revoked'
+            && isClinicOwner(existing().clinicId)
+            && getAfter(/databases/$(database)/documents/clinics/$(existing().clinicId)/staffInvitations/$(existing().invitationId)).data.status == 'Revoked'
+          )
+          ||
+          (
+            incoming().status == 'Accepted'
+            && hasVerifiedAuthEmail()
+            && existing().invitedEmail == request.auth.token.email.lower()
+            && request.time < existing().expiresAt
+            && isValidStaffPublicInviteAcceptSync(existing())
+          )
+        );
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /users/{userId} — Strict Owner-Only Profile & Synchronized Role Reference
     // -------------------------------------------------------------------------
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -509,14 +710,35 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/clinics/$(incoming().clinicId)/members/$(userId)).data.clinicId == incoming().clinicId
         && getAfter(/databases/$(database)/documents/clinics/$(incoming().clinicId)/members/$(userId)).data.role == incoming().role;
       allow update: if isValidId(userId)
-        && isOwner(userId)
+        && isSignedIn()
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().clinicId == existing().clinicId
-        && incoming().role == existing().role
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'specialty', 'updatedAt']);
+        && (
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'specialty', 'role', 'updatedAt'])
+            && (
+              incoming().role == existing().role
+              || (
+                getAfter(/databases/$(database)/documents/clinics/$(existing().clinicId)/members/$(userId)).data.status == 'active'
+                && getAfter(/databases/$(database)/documents/clinics/$(existing().clinicId)/members/$(userId)).data.clinicId == existing().clinicId
+                && getAfter(/databases/$(database)/documents/clinics/$(existing().clinicId)/members/$(userId)).data.role == incoming().role
+              )
+            )
+          )
+          ||
+          (
+            isClinicOwner(existing().clinicId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+            && getAfter(/databases/$(database)/documents/clinics/$(existing().clinicId)/members/$(userId)).data.status == 'active'
+            && getAfter(/databases/$(database)/documents/clinics/$(existing().clinicId)/members/$(userId)).data.clinicId == existing().clinicId
+            && getAfter(/databases/$(database)/documents/clinics/$(existing().clinicId)/members/$(userId)).data.role == incoming().role
+          )
+        );
       allow delete: if false;
     }
 
@@ -555,22 +777,108 @@ service cloud.firestore {
           && isSignedIn()
           && isValidClinicMember(incoming(), clinicId, memberId)
           && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
           && (
             (memberId == request.auth.uid
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid
-              && incoming().status == 'active')
+              && hasVerifiedAuthEmail()
+              && incoming().email == request.auth.token.email.lower()
+              && incoming().invitedByUid == request.auth.uid
+              && incoming().status == 'active'
+              && !('invitationId' in incoming())
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid)
             ||
-            isClinicOwner(clinicId)
+            (isClinicOwner(clinicId)
+              && incoming().invitedByUid == request.auth.uid)
+            ||
+            (memberId == request.auth.uid
+              && hasVerifiedAuthEmail()
+              && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+              && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+              && incoming().status == 'active'
+              && 'invitationId' in incoming()
+              && isValidId(incoming().invitationId)
+              && isValidStaffMemberInviteAccept(clinicId, memberId, incoming()))
           );
         allow update: if isValidId(clinicId)
           && isValidId(memberId)
           && isClinicOwner(clinicId)
           && isValidClinicMember(incoming(), clinicId, memberId)
+          && (memberId != request.auth.uid || incoming().status == 'active')
           && incoming().uid == existing().uid
           && incoming().clinicId == existing().clinicId
+          && incoming().email == existing().email
+          && incoming().invitedByUid == existing().invitedByUid
           && incoming().joinedAt == existing().joinedAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'status']);
+          && (!('invitationId' in existing())
+            ? !('invitationId' in incoming())
+            : ('invitationId' in incoming() && incoming().invitationId == existing().invitationId))
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'status', 'updatedAt']);
         allow delete: if isValidId(clinicId) && isValidId(memberId) && isClinicOwner(clinicId) && memberId != request.auth.uid;
+      }
+
+      // Clinic-Scoped Staff Invitations (Managed by Clinic Owner; Accepted Atomically by Verified Invitee)
+      match /staffInvitations/{invitationId} {
+        allow get: if isValidId(clinicId) && isValidId(invitationId) && isClinicOwner(clinicId) && existing().clinicId == clinicId;
+        allow list: if isValidId(clinicId) && isClinicOwner(clinicId) && existing().clinicId == clinicId;
+        allow create: if isValidId(clinicId)
+          && isValidId(invitationId)
+          && isClinicOwner(clinicId)
+          && isValidStaffInvitation(incoming(), clinicId, invitationId)
+          && incoming().invitedByUid == request.auth.uid
+          && incoming().status == 'Pending'
+          && incoming().expiresAt > request.time
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && !('acceptedByUid' in incoming())
+          && !('acceptedAtLabel' in incoming())
+          && !('acceptedAt' in incoming())
+          && !('revokedByUid' in incoming())
+          && !('revokedAtLabel' in incoming())
+          && !('revokedAt' in incoming())
+          && isValidStaffInvitationCreateSync(clinicId, invitationId, incoming());
+        allow update: if isValidId(clinicId)
+          && isValidId(invitationId)
+          && isSignedIn()
+          && isValidStaffInvitation(incoming(), clinicId, invitationId)
+          && existing().clinicId == clinicId
+          && existing().status == 'Pending'
+          && incoming().id == existing().id
+          && incoming().clinicId == existing().clinicId
+          && incoming().clinicName == existing().clinicName
+          && incoming().invitedEmail == existing().invitedEmail
+          && incoming().role == existing().role
+          && incoming().tokenHash == existing().tokenHash
+          && incoming().expiresAt == existing().expiresAt
+          && incoming().createdAtLabel == existing().createdAtLabel
+          && incoming().invitedByUid == existing().invitedByUid
+          && incoming().invitedByName == existing().invitedByName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              incoming().status == 'Revoked'
+              && isClinicOwner(clinicId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedByUid', 'revokedAtLabel', 'revokedAt', 'updatedAt'])
+              && 'revokedByUid' in incoming() && incoming().revokedByUid == request.auth.uid
+              && 'revokedAtLabel' in incoming()
+              && 'revokedAt' in incoming() && incoming().revokedAt == request.time
+              && getAfter(/databases/$(database)/documents/staffPublicInvites/$(existing().tokenHash)).data.status == 'Revoked'
+            )
+            ||
+            (
+              incoming().status == 'Accepted'
+              && hasVerifiedAuthEmail()
+              && existing().invitedEmail == request.auth.token.email.lower()
+              && request.time < existing().expiresAt
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAtLabel', 'acceptedAt', 'updatedAt'])
+              && 'acceptedByUid' in incoming() && incoming().acceptedByUid == request.auth.uid
+              && 'acceptedAtLabel' in incoming()
+              && 'acceptedAt' in incoming() && incoming().acceptedAt == request.time
+              && isValidStaffInvitationAcceptSync(clinicId, existing())
+            )
+          );
+        allow delete: if false;
       }
 
       // Fictional Patients
@@ -775,7 +1083,14 @@ service cloud.firestore {
         allow list: if isValidId(clinicId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
         allow create: if isValidId(clinicId)
           && isValidId(activityId)
-          && isClinicMember(clinicId)
+          && (
+            isClinicMember(clinicId)
+            || (
+              isSignedIn()
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.status == 'active'
+              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.clinicId == clinicId
+            )
+          )
           && isValidActivity(incoming(), clinicId, activityId)
           && incoming().createdByUid == request.auth.uid
           && incoming().createdAt == request.time;

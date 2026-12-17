@@ -133,6 +133,12 @@
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
         "displayName": {
           "type": "string",
           "minLength": 1,
@@ -149,9 +155,25 @@
         "joinedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "invitationId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         }
       },
-      "required": ["uid", "clinicId", "displayName", "role", "status", "joinedAt"]
+      "required": ["uid", "clinicId", "email", "displayName", "role", "status", "joinedAt", "invitedByUid", "updatedAt"]
     },
     "PatientRecord": {
       "title": "PatientRecord",
@@ -846,6 +868,198 @@
         }
       },
       "required": ["id", "clinicId", "timestamp", "type", "title", "detail", "createdByUid", "createdAt"]
+    },
+    "StaffInvitation": {
+      "title": "StaffInvitation",
+      "description": "Clinic-scoped hashed staff invitation record managed exclusively by the clinic owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "invitedEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["clinician", "staff"]
+        },
+        "tokenHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Accepted", "Revoked"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invitedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "acceptedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "acceptedAtLabel": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "acceptedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "revokedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "revokedAtLabel": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "revokedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "clinicId",
+        "clinicName",
+        "invitedEmail",
+        "role",
+        "tokenHash",
+        "status",
+        "expiresAt",
+        "createdAtLabel",
+        "invitedByUid",
+        "invitedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffPublicInvite": {
+      "title": "StaffPublicInvite",
+      "description": "Email-bound SHA-256 capability lookup document for single-use staff invitation verification without patient data.",
+      "type": "object",
+      "properties": {
+        "tokenHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "invitationId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clinicName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "invitedEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["clinician", "staff"]
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Accepted", "Revoked"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "tokenHash",
+        "invitationId",
+        "clinicId",
+        "clinicName",
+        "invitedEmail",
+        "role",
+        "invitedByUid",
+        "status",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -860,6 +1074,10 @@
     "/clinics/{clinicId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/ClinicMember" },
       "description": "Active clinic staff memberships used to enforce clinic-level access isolation."
+    },
+    "/clinics/{clinicId}/staffInvitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/StaffInvitation" },
+      "description": "Clinic-scoped staff invitation records managed by the clinic owner."
     },
     "/clinics/{clinicId}/patients/{patientId}": {
       "schema": { "$ref": "#/entities/PatientRecord" },
@@ -888,6 +1106,10 @@
     "/portalPublicInvites/{tokenHash}": {
       "schema": { "$ref": "#/entities/PortalPublicInvite" },
       "description": "Zero-PII capability-hash lookup document allowing single-doc public GET only while active, unexpired, and unsubmitted."
+    },
+    "/staffPublicInvites/{tokenHash}": {
+      "schema": { "$ref": "#/entities/StaffPublicInvite" },
+      "description": "Email-bound SHA-256 lookup document for single-use staff invitation verification."
     },
     "/portalTokenIndex/{tokenHash}": {
       "schema": { "$ref": "#/entities/PortalTokenIndex" },

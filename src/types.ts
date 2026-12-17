@@ -8,7 +8,61 @@ export type ModuleId =
   | 'portal-review'
   | 'tracking'
   | 'reports'
+  | 'team'
   | 'settings';
+
+export type StaffRole = 'clinician' | 'staff';
+
+export type ClinicMemberStatus = 'active' | 'revoked';
+
+export interface ClinicMember {
+  uid: string;
+  clinicId: string;
+  email: string;
+  displayName: string;
+  role: StaffRole;
+  status: ClinicMemberStatus;
+  joinedAt: string;
+  invitedByUid: string;
+  updatedAt: string;
+  invitationId?: string;
+}
+
+export type StaffInvitationStatus =
+  | 'Pending'
+  | 'Accepted'
+  | 'Revoked'
+  | 'Expired';
+
+export interface StaffInvitation {
+  id: string;
+  clinicId: string;
+  clinicName: string;
+  invitedEmail: string;
+  role: StaffRole;
+  tokenHash?: string;
+  status: StaffInvitationStatus;
+  expiresAt: string;
+  createdAtLabel: string;
+  invitedByUid: string;
+  invitedByName: string;
+  acceptedByUid?: string;
+  acceptedAtLabel?: string;
+  revokedByUid?: string;
+  revokedAtLabel?: string;
+}
+
+export interface StaffPublicInvite {
+  tokenHash: string;
+  invitationId: string;
+  clinicId: string;
+  clinicName: string;
+  invitedEmail: string;
+  role: StaffRole;
+  invitedByUid: string;
+  status: 'Pending' | 'Accepted' | 'Revoked';
+  expiresAt: string;
+}
 
 export type FollowUpStatus =
   | 'Upcoming'
