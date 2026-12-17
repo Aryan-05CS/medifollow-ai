@@ -1,5 +1,9 @@
 import { auth } from '../firebase';
-import type { CheckInSubmission, PortalPublicQuestionSnapshot } from '../types';
+import type {
+  CheckInSubmission,
+  PortalPublicQuestionSnapshot,
+  PortalSubmission,
+} from '../types';
 
 export interface PublicPortalSession {
   clinicName: string;
@@ -25,6 +29,25 @@ export interface PortalSubmitResponse {
   appointmentDate: string;
   doctorName: string;
   contactRequested: boolean;
+}
+
+export interface ImportPortalSubmissionResponse {
+  tokenHash: string;
+  clinicId: string;
+  importStatus: 'imported';
+  checkInId: string;
+  invitationId: string;
+  patientId: string;
+  appointmentId: string;
+  importedAt: string;
+}
+
+export interface DismissPortalSubmissionResponse {
+  tokenHash: string;
+  clinicId: string;
+  importStatus: 'dismissed';
+  importedByUid: string;
+  importedAt: string;
 }
 
 export class PortalApiError extends Error {
@@ -74,6 +97,13 @@ async function getRequiredIdToken(): Promise<string> {
   if (!user) {
     throw new PortalApiError(401, 'UNAUTHENTICATED', 'You must be signed in.');
   }
+  if (!user.emailVerified) {
+    throw new PortalApiError(
+      403,
+      'EMAIL_NOT_VERIFIED',
+      'Verified email is required before reviewing patient submissions.'
+    );
+  }
   return user.getIdToken();
 }
 
@@ -112,6 +142,61 @@ export async function requestRevokePortalInvitation(params: {
     }
   );
   return parseJsonResponse<{ invitationId: string; status: 'Revoked' }>(res);
+}
+
+export async function fetchPendingPortalSubmissions(
+  clinicId: string
+): Promise<PortalSubmission[]> {
+  const idToken = await getRequiredIdToken();
+  const res = await safeFetch(
+    `/api/portal/submissions/pending?clinicId=${encodeURIComponent(clinicId)}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    }
+  );
+  const payload = await parseJsonResponse<{ submissions?: PortalSubmission[] }>(res);
+  return Array.isArray(payload.submissions) ? payload.submissions : [];
+}
+
+export async function requestImportPortalSubmission(params: {
+  clinicId: string;
+  tokenHash: string;
+}): Promise<ImportPortalSubmissionResponse> {
+  const idToken = await getRequiredIdToken();
+  const res = await safeFetch(
+    `/api/portal/submissions/${encodeURIComponent(params.tokenHash)}/import`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ clinicId: params.clinicId }),
+    }
+  );
+  return parseJsonResponse<ImportPortalSubmissionResponse>(res);
+}
+
+export async function requestDismissPortalSubmission(params: {
+  clinicId: string;
+  tokenHash: string;
+}): Promise<DismissPortalSubmissionResponse> {
+  const idToken = await getRequiredIdToken();
+  const res = await safeFetch(
+    `/api/portal/submissions/${encodeURIComponent(params.tokenHash)}/dismiss`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ clinicId: params.clinicId }),
+    }
+  );
+  return parseJsonResponse<DismissPortalSubmissionResponse>(res);
 }
 
 export async function fetchPublicPortalSession(

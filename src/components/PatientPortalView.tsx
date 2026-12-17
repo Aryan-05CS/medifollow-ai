@@ -43,6 +43,7 @@ interface PatientPortalViewProps {
   onMarkReviewed: (checkInId: string) => void;
   onSelectPatient: (patientId: string) => void;
   onPreviewPortalToken: (rawToken: string) => void;
+  onOpenPortalReview?: () => void;
 }
 
 function getEffectiveInvitationStatus(inv: PortalInvitation): PortalInvitationStatus {
@@ -78,6 +79,7 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
   onMarkReviewed,
   onSelectPatient,
   onPreviewPortalToken,
+  onOpenPortalReview,
 }) => {
   const [selectedPatientId, setSelectedPatientId] = useState(patients[0]?.id ?? '');
   const [selectedAppointmentId, setSelectedAppointmentId] = useState('');
@@ -560,23 +562,34 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
               submissions as Reviewed.
             </p>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              ['Awaiting Clinic Review', 'Contact Requested', 'Reviewed', 'All'] as const
-            ).map((tab) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenPortalReview && (
               <button
-                key={tab}
                 type="button"
-                onClick={() => setReviewFilter(tab)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
-                  reviewFilter === tab
-                    ? 'bg-navy-900 text-white border-navy-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                }`}
+                onClick={onOpenPortalReview}
+                className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
               >
-                {tab}
+                Open Pending Portal Review
               </button>
-            ))}
+            )}
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                ['Awaiting Clinic Review', 'Contact Requested', 'Reviewed', 'All'] as const
+              ).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setReviewFilter(tab)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                    reviewFilter === tab
+                      ? 'bg-navy-900 text-white border-navy-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 

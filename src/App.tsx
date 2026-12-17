@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
+  Inbox,
   Info,
   LayoutDashboard,
   ListChecks,
@@ -61,6 +62,7 @@ import { PatientProfileView } from './components/PatientProfileView';
 import { FollowUpSchedulerView } from './components/FollowUpSchedulerView';
 import { PatientCheckInView } from './components/PatientCheckInView';
 import { PatientPortalView } from './components/PatientPortalView';
+import { PortalReviewView } from './components/PortalReviewView';
 import { PublicPatientPortalView } from './components/PublicPatientPortalView';
 import { FollowUpTrackingView } from './components/FollowUpTrackingView';
 import { ReportsView } from './components/ReportsView';
@@ -89,6 +91,7 @@ const NAV_ITEMS: Array<{
   { id: 'scheduler', label: 'Follow-Up Scheduler', icon: CalendarClock },
   { id: 'check-in', label: 'Patient Check-In', icon: ClipboardCheck },
   { id: 'patient-portal', label: 'Patient Portal', icon: ShieldCheck },
+  { id: 'portal-review', label: 'Portal Review', icon: Inbox },
   { id: 'tracking', label: 'Follow-Up Tracking', icon: ListChecks },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
@@ -101,6 +104,7 @@ const MODULE_DESCRIPTIONS: Record<ModuleId, string> = {
   scheduler: 'Schedule recurring follow-up appointments and manage reminder status',
   'check-in': 'Staff preview of configurable patient check-in form and submission queue',
   'patient-portal': 'Generate secure check-in invitations, manage expirations/revocations, and review patient submissions',
+  'portal-review': 'Inspect pending patient portal check-ins, import verified answers, or dismiss pending queue items',
   tracking: 'Follow-up workflow tracking across upcoming, overdue, and contact queues',
   reports: 'Operational follow-up completion metrics, print preview, and CSV export',
   settings: 'Clinic profile, physician identity, alert preferences, and questionnaire setup',
@@ -1630,6 +1634,24 @@ export default function App() {
                   onMarkReviewed={handleMarkCheckInReviewed}
                   onSelectPatient={handleSelectPatient}
                   onPreviewPortalToken={handlePreviewPortalToken}
+                  onOpenPortalReview={() => handleNavigate('portal-review')}
+                />
+              )}
+
+              {activeModule === 'portal-review' && (
+                <PortalReviewView
+                  clinicId={userProfile.clinicId}
+                  clinicName={settings.clinicName}
+                  isAuthorizedClinician={Boolean(
+                    firebaseUser?.emailVerified && userProfile?.clinicId
+                  )}
+                  patients={patients}
+                  importedCheckIns={checkIns.filter(
+                    (c) => c.source === 'patient-portal' || Boolean(c.invitationId)
+                  )}
+                  onNavigateToPatient={handleSelectPatient}
+                  onMarkCheckInReviewed={handleMarkCheckInReviewed}
+                  onActionFeedback={showFeedback}
                 />
               )}
 

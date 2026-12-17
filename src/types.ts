@@ -5,6 +5,7 @@ export type ModuleId =
   | 'scheduler'
   | 'check-in'
   | 'patient-portal'
+  | 'portal-review'
   | 'tracking'
   | 'reports'
   | 'settings';
