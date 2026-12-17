@@ -40,7 +40,6 @@ import { TODAY_ISO, initialSettings } from './data/mockData';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
 import {
   UserClinicProfile,
-  createActivityDoc,
   createAppointmentDoc,
   createCheckInDoc,
   createClinicWorkspace,
@@ -57,6 +56,15 @@ import {
   updatePatientDoc,
   updatePatientNotesAndStatusDoc,
 } from './services/clinicService';
+import {
+  allocateUniquePatientId,
+  computePatientSyncAfterAppointmentChange,
+  computePatientSyncAfterAppointmentCompletion,
+  generateActivityId,
+  generateNoteId,
+  prependClinicNoteSafely,
+  resolveAuthenticatedActorLabel,
+} from './utils/patientHelpers';
 import { AuthView } from './components/AuthView';
 import { DashboardView } from './components/DashboardView';
 import { PatientManagementView } from './components/PatientManagementView';
@@ -517,53 +525,31 @@ export default function App() {
     return `${TODAY_ISO} ${h12}:${mins} ${period}`;
   };
 
-  const logActivity = async (item: Omit<ActivityItem, 'id' | 'timestamp'>) => {
-    if (!firebaseUser || !activeClinicId) return;
-    await createActivityDoc(activeClinicId, firebaseUser.uid, {
-      ...item,
-      id: `ACT-${Date.now()}`,
-      timestamp: currentTimeLabel(),
-    });
-  };
+  const buildActivityRecord = (
+    item: Omit<ActivityItem, 'id' | 'timestamp'>
+  ): ActivityItem => ({
+    ...item,
+    id: generateActivityId(),
+    timestamp: currentTimeLabel(),
+  });
+
+  const authenticatedActorLabel = resolveAuthenticatedActorLabel({
+    displayName: userProfile?.displayName ?? firebaseUser?.displayName,
+    email: userProfile?.email ?? firebaseUser?.email,
+    uid: firebaseUser?.uid,
+  });
 
   const computePatientSyncFromAppointments = (
     patientId: string,
     nextAppointments: Appointment[],
     fallbackNextFollowUp?: string | null
-  ): { nextFollowUp: string | null; status: FollowUpStatus } => {
-    const patient = patients.find((p) => p.id === patientId);
-    const patientApts = nextAppointments.filter((a) => a.patientId === patientId);
-    const scheduled = patientApts
-      .filter((a) => a.status === 'Scheduled')
-      .sort((a, b) => a.date.localeCompare(b.date));
-    const overdue = patientApts
-      .filter((a) => a.status === 'Overdue')
-      .sort((a, b) => a.date.localeCompare(b.date));
-
-    const preserveSpecial =
-      patient?.status === 'Contact Requested' ||
-      patient?.status === 'Awaiting Clinic Review';
-
-    if (overdue.length > 0) {
-      return {
-        nextFollowUp: scheduled[0]?.date ?? overdue[0].date,
-        status: preserveSpecial ? patient.status : 'Overdue',
-      };
-    }
-
-    if (scheduled.length > 0) {
-      return {
-        nextFollowUp: scheduled[0].date,
-        status: preserveSpecial ? patient.status : 'Upcoming',
-      };
-    }
-
-    const hasCompleted = patientApts.some((a) => a.status === 'Completed');
-    return {
-      nextFollowUp: fallbackNextFollowUp !== undefined ? fallbackNextFollowUp : null,
-      status: hasCompleted ? 'Completed' : patient?.status ?? 'Completed',
-    };
-  };
+  ): { nextFollowUp: string | null; status: FollowUpStatus } =>
+    computePatientSyncAfterAppointmentChange({
+      patientId,
+      patients,
+      nextAppointments,
+      fallbackNextFollowUp,
+    });
 
   const handleCompleteOnboarding = async (input: {
     clinicId: string;
@@ -638,19 +624,16 @@ export default function App() {
     if (!firebaseUser || !activeClinicId) return;
     setIsSaving(true);
     try {
-      const maxNum = patients.reduce((max, p) => {
-        const parsed = parseInt(p.id.replace('MF-', ''), 10);
-        return Number.isNaN(parsed) ? max : Math.max(max, parsed);
-      }, 1041);
-      const newId = `MF-${maxNum + 1}`;
+      const existingPatientIds = new Set(patients.map((p) => p.id));
+      const newId = allocateUniquePatientId(existingPatientIds);
 
       const newPatient: Patient = {
         ...input,
         id: newId,
         clinicNotes: [
           {
-            id: `N-${Date.now()}`,
-            author: settings.primaryDoctor.name,
+            id: generateNoteId(),
+            author: authenticatedActorLabel,
             createdAt: TODAY_ISO,
             category: 'Administrative',
             text: 'Sample patient registered in Cloud Firestore prototype.',
@@ -674,12 +657,16 @@ export default function App() {
           }
         : undefined;
 
-      await createPatientDoc(activeClinicId, firebaseUser.uid, newPatient, initialApt);
-      await logActivity({
+      const activity = buildActivityRecord({
         type: 'patient',
         title: `New sample patient registered: ${newPatient.name}`,
         detail: `${newPatient.careCategory} · Assigned to ${newPatient.assignedDoctorName}`,
         patientId: newId,
+      });
+
+      await createPatientDoc(activeClinicId, firebaseUser.uid, newPatient, initialApt, {
+        existingPatientIds,
+        activity,
       });
 
       if (!selectedPatientId) {
@@ -700,17 +687,20 @@ export default function App() {
   };
 
   const handleUpdatePatient = async (updated: Patient) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
     setIsSaving(true);
     try {
       const relatedApts = appointments.filter((a) => a.patientId === updated.id);
       const relatedChks = checkIns.filter((c) => c.patientId === updated.id);
-      await updatePatientDoc(activeClinicId, updated, relatedApts, relatedChks);
-      await logActivity({
+      const activity = buildActivityRecord({
         type: 'patient',
         title: `Updated sample patient record: ${updated.name}`,
         detail: `${updated.careCategory} · ${updated.assignedDoctorName}`,
         patientId: updated.id,
+      });
+      await updatePatientDoc(activeClinicId, updated, relatedApts, relatedChks, {
+        uid: firebaseUser.uid,
+        activity,
       });
       showFeedback('success', `Updated sample patient record for ${updated.name}.`);
     } catch (err) {
@@ -724,7 +714,8 @@ export default function App() {
   };
 
   const handleRequestDeletePatient = (patient: Patient) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
+    const actorUid = firebaseUser.uid;
     setConfirmState({
       title: 'Delete Sample Patient Record',
       message: `Remove fictional patient "${patient.name}" (${patient.id}) along with their scheduled appointments and check-in history from Cloud Firestore?`,
@@ -739,11 +730,15 @@ export default function App() {
             .filter((c) => c.patientId === patient.id)
             .map((c) => c.id);
 
-          await deletePatientCascadeDoc(activeClinicId, patient.id, aptIds, chkIds);
-          await logActivity({
+          const activity = buildActivityRecord({
             type: 'patient',
             title: `Removed sample patient: ${patient.name}`,
             detail: `Deleted fictional record ${patient.id} and associated sample appointments.`,
+            patientId: patient.id,
+          });
+          await deletePatientCascadeDoc(activeClinicId, patient.id, aptIds, chkIds, {
+            uid: actorUid,
+            activity,
           });
           showFeedback('success', `Deleted sample patient ${patient.name} (${patient.id}).`);
           setConfirmState(null);
@@ -792,19 +787,21 @@ export default function App() {
         notes: input.notes,
       };
 
-      await createAppointmentDoc(
-        activeClinicId,
-        firebaseUser.uid,
-        newApt,
-        input.date,
-        isOverdue ? 'Overdue' : 'Upcoming'
-      );
-      await logActivity({
+      const activity = buildActivityRecord({
         type: 'appointment',
         title: `Follow-up scheduled for ${patient.name}`,
         detail: `${input.date} at ${input.time} · ${input.type} (${input.repeatFrequency})`,
         patientId: patient.id,
       });
+
+      await createAppointmentDoc(
+        activeClinicId,
+        firebaseUser.uid,
+        newApt,
+        input.date,
+        isOverdue ? 'Overdue' : 'Upcoming',
+        activity
+      );
       showFeedback(
         'success',
         `Scheduled ${input.type} for ${patient.name} on ${input.date} at ${input.time}.`
@@ -820,7 +817,7 @@ export default function App() {
   };
 
   const handleUpdateAppointment = async (updated: Appointment) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
     setIsSaving(true);
     try {
       const nextAppointments = appointments.map((a) =>
@@ -830,17 +827,22 @@ export default function App() {
         updated.patientId,
         nextAppointments
       );
-      await updateAppointmentDoc(activeClinicId, updated, {
-        patientId: updated.patientId,
-        nextFollowUp: sync.nextFollowUp,
-        status: sync.status,
-      });
-      await logActivity({
+      const activity = buildActivityRecord({
         type: 'appointment',
         title: `Updated follow-up for ${updated.patientName}`,
         detail: `${updated.date} at ${updated.time} · ${updated.type} (${updated.status})`,
         patientId: updated.patientId,
       });
+      await updateAppointmentDoc(
+        activeClinicId,
+        updated,
+        {
+          patientId: updated.patientId,
+          nextFollowUp: sync.nextFollowUp,
+          status: sync.status,
+        },
+        { uid: firebaseUser.uid, activity }
+      );
       showFeedback('success', `Updated appointment for ${updated.patientName}.`);
     } catch (err) {
       showFeedback(
@@ -853,7 +855,8 @@ export default function App() {
   };
 
   const handleRequestDeleteAppointment = (appointment: Appointment) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
+    const actorUid = firebaseUser.uid;
     setConfirmState({
       title: 'Delete Sample Appointment',
       message: `Delete the ${appointment.type} appointment for ${appointment.patientName} on ${appointment.date} at ${appointment.time} from Cloud Firestore?`,
@@ -866,17 +869,22 @@ export default function App() {
             appointment.patientId,
             nextAppointments
           );
-          await deleteAppointmentDoc(activeClinicId, appointment.id, {
-            patientId: appointment.patientId,
-            nextFollowUp: sync.nextFollowUp,
-            status: sync.status,
-          });
-          await logActivity({
+          const activity = buildActivityRecord({
             type: 'appointment',
             title: `Deleted appointment for ${appointment.patientName}`,
             detail: `Removed ${appointment.date} ${appointment.type} slot.`,
             patientId: appointment.patientId,
           });
+          await deleteAppointmentDoc(
+            activeClinicId,
+            appointment.id,
+            {
+              patientId: appointment.patientId,
+              nextFollowUp: sync.nextFollowUp,
+              status: sync.status,
+            },
+            { uid: actorUid, activity }
+          );
           showFeedback(
             'success',
             `Deleted appointment for ${appointment.patientName} on ${appointment.date}.`
@@ -898,19 +906,24 @@ export default function App() {
     appointmentId: string,
     reminderStatus: ReminderStatus
   ) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
     const apt = appointments.find((a) => a.id === appointmentId);
     if (!apt) return;
 
     setIsSaving(true);
     try {
-      await updateAppointmentDoc(activeClinicId, { ...apt, reminderStatus });
-      await logActivity({
+      const activity = buildActivityRecord({
         type: 'appointment',
         title: `Reminder marked "${reminderStatus}" for ${apt.patientName}`,
         detail: `${apt.date} at ${apt.time} · ${apt.type}`,
         patientId: apt.patientId,
       });
+      await updateAppointmentDoc(
+        activeClinicId,
+        { ...apt, reminderStatus },
+        undefined,
+        { uid: firebaseUser.uid, activity }
+      );
       showFeedback('success', `Reminder marked "${reminderStatus}" for ${apt.patientName}.`);
     } catch (err) {
       showFeedback(
@@ -923,7 +936,7 @@ export default function App() {
   };
 
   const handleCompleteAppointment = async (appointmentId: string) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
     const apt = appointments.find((a) => a.id === appointmentId);
     if (!apt) return;
 
@@ -933,23 +946,29 @@ export default function App() {
       const nextAppointments = appointments.map((a) =>
         a.id === appointmentId ? updatedApt : a
       );
-      const remainingScheduled = nextAppointments
-        .filter((a) => a.patientId === apt.patientId && a.status === 'Scheduled')
-        .sort((a, b) => a.date.localeCompare(b.date));
-      const patient = patients.find((p) => p.id === apt.patientId);
-
-      await updateAppointmentDoc(activeClinicId, updatedApt, {
-        patientId: apt.patientId,
-        lastAppointment: TODAY_ISO,
-        nextFollowUp: remainingScheduled[0]?.date ?? patient?.nextFollowUp ?? null,
-        status: remainingScheduled.length > 0 ? 'Upcoming' : 'Completed',
+      const completionSync = computePatientSyncAfterAppointmentCompletion({
+        completedAppointment: updatedApt,
+        nextAppointments,
+        todayIso: TODAY_ISO,
       });
-      await logActivity({
+      const activity = buildActivityRecord({
         type: 'appointment',
         title: `Follow-up completed for ${apt.patientName}`,
-        detail: `${apt.type} marked completed by clinic staff.`,
+        detail: `${apt.type} marked completed by ${authenticatedActorLabel}.`,
         patientId: apt.patientId,
       });
+
+      await updateAppointmentDoc(
+        activeClinicId,
+        updatedApt,
+        {
+          patientId: apt.patientId,
+          lastAppointment: completionSync.lastAppointment,
+          nextFollowUp: completionSync.nextFollowUp,
+          status: completionSync.status,
+        },
+        { uid: firebaseUser.uid, activity }
+      );
       showFeedback('success', `Marked appointment for ${apt.patientName} as completed.`);
     } catch (err) {
       showFeedback(
@@ -966,33 +985,38 @@ export default function App() {
     category: 'Coordination' | 'Scheduling' | 'Administrative',
     text: string
   ) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
     const patient = patients.find((p) => p.id === patientId);
     if (!patient) return;
 
+    const noteResult = prependClinicNoteSafely(patient.clinicNotes, {
+      id: generateNoteId(),
+      author: authenticatedActorLabel,
+      createdAt: TODAY_ISO,
+      category,
+      text: text.trim().slice(0, 1000),
+    });
+
+    if (!noteResult.ok) {
+      showFeedback('error', noteResult.message);
+      return;
+    }
+
     setIsSaving(true);
     try {
-      const clampedText = text.trim().slice(0, 1000);
-      const updatedNotes = [
-        {
-          id: `N-${Date.now()}`,
-          author: settings.primaryDoctor.name,
-          createdAt: TODAY_ISO,
-          category,
-          text: clampedText,
-        },
-        ...patient.clinicNotes,
-      ].slice(0, 25);
-
-      await updatePatientNotesAndStatusDoc(activeClinicId, patientId, {
-        clinicNotes: updatedNotes,
-      });
-      await logActivity({
+      const activity = buildActivityRecord({
         type: 'note',
         title: `Coordination note added for ${patient.name}`,
         detail: text,
         patientId,
       });
+
+      await updatePatientNotesAndStatusDoc(
+        activeClinicId,
+        patientId,
+        { clinicNotes: noteResult.notes },
+        { uid: firebaseUser.uid, activity }
+      );
       showFeedback('success', `Saved coordination note for ${patient.name}.`);
     } catch (err) {
       showFeedback(
@@ -1039,8 +1063,7 @@ export default function App() {
         ? 'Contact Requested'
         : 'Awaiting Clinic Review';
 
-      await createCheckInDoc(activeClinicId, firebaseUser.uid, newCheckIn, nextStatus);
-      await logActivity({
+      const activity = buildActivityRecord({
         type: submission.contactRequested ? 'contact' : 'check-in',
         title: submission.contactRequested
           ? `Check-in & contact requested by ${patient.name}`
@@ -1048,6 +1071,14 @@ export default function App() {
         detail: `Reported: ${submission.feeling} · Tasks: ${submission.completedCareTasks}`,
         patientId: patient.id,
       });
+
+      await createCheckInDoc(
+        activeClinicId,
+        firebaseUser.uid,
+        newCheckIn,
+        nextStatus,
+        activity
+      );
       showFeedback('success', `Saved sample check-in for ${patient.name} to Firestore.`);
     } catch (err) {
       showFeedback(
@@ -1060,7 +1091,7 @@ export default function App() {
   };
 
   const handleMarkCheckInReviewed = async (checkInId: string) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
     const target = checkIns.find((c) => c.id === checkInId);
     if (!target) return;
 
@@ -1074,20 +1105,22 @@ export default function App() {
             : 'Completed'
           : undefined;
 
+      const activity = buildActivityRecord({
+        type: 'check-in',
+        title: `Check-in reviewed for ${target.patientName}`,
+        detail: `Marked reviewed by ${authenticatedActorLabel}.`,
+        patientId: target.patientId,
+      });
+
       await markCheckInReviewedDoc(
         activeClinicId,
         checkInId,
-        settings.primaryDoctor.name,
+        authenticatedActorLabel,
         currentTimeLabel(),
         nextStatus ? target.patientId : undefined,
-        nextStatus
+        nextStatus,
+        { uid: firebaseUser.uid, activity }
       );
-      await logActivity({
-        type: 'check-in',
-        title: `Check-in reviewed for ${target.patientName}`,
-        detail: `Marked reviewed by ${settings.primaryDoctor.name}.`,
-        patientId: target.patientId,
-      });
       showFeedback('success', `Check-in for ${target.patientName} marked as reviewed.`);
     } catch (err) {
       showFeedback(
@@ -1100,7 +1133,7 @@ export default function App() {
   };
 
   const handleMarkCheckInReviewedByPatient = async (patientId: string) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
     const pending = checkIns.find(
       (c) => c.patientId === patientId && c.reviewStatus === 'Awaiting Clinic Review'
     );
@@ -1114,9 +1147,19 @@ export default function App() {
 
     setIsSaving(true);
     try {
-      await updatePatientNotesAndStatusDoc(activeClinicId, patientId, {
-        status: patient.nextFollowUp ? 'Upcoming' : 'Completed',
+      const nextStatus = patient.nextFollowUp ? 'Upcoming' : 'Completed';
+      const activity = buildActivityRecord({
+        type: 'check-in',
+        title: `Cleared review status for ${patient.name}`,
+        detail: `Marked follow-up status as ${nextStatus} by ${authenticatedActorLabel}.`,
+        patientId,
       });
+      await updatePatientNotesAndStatusDoc(
+        activeClinicId,
+        patientId,
+        { status: nextStatus },
+        { uid: firebaseUser.uid, activity }
+      );
       showFeedback('success', `Cleared review status for ${patient.name}.`);
     } catch (err) {
       showFeedback(
@@ -1129,7 +1172,7 @@ export default function App() {
   };
 
   const handleResolveContactRequest = async (patientId: string) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
     const patient = patients.find((p) => p.id === patientId);
     if (!patient) return;
 
@@ -1139,28 +1182,36 @@ export default function App() {
         patient.nextFollowUp && patient.nextFollowUp >= TODAY_ISO
           ? 'Upcoming'
           : 'Completed';
-      const updatedNotes = [
-        {
-          id: `N-${Date.now()}`,
-          author: 'Clinic Coordinator',
-          createdAt: TODAY_ISO,
-          category: 'Coordination' as const,
-          text: `Completed outreach via ${patient.preferredChannel} following patient contact request.`,
-        },
-        ...patient.clinicNotes,
-      ].slice(0, 25);
 
-      await updatePatientNotesAndStatusDoc(activeClinicId, patientId, {
-        status: nextStatus,
-        clinicNotes: updatedNotes,
+      const noteResult = prependClinicNoteSafely(patient.clinicNotes, {
+        id: generateNoteId(),
+        author: authenticatedActorLabel,
+        createdAt: TODAY_ISO,
+        category: 'Coordination',
+        text: `Completed outreach via ${patient.preferredChannel} following patient contact request.`,
       });
-      await logActivity({
+
+      const activity = buildActivityRecord({
         type: 'contact',
         title: `Contact request completed for ${patient.name}`,
-        detail: `Clinic staff logged outreach via ${patient.preferredChannel}.`,
+        detail: `${authenticatedActorLabel} logged outreach via ${patient.preferredChannel}.`,
         patientId: patient.id,
       });
-      showFeedback('success', `Logged staff outreach for ${patient.name}.`);
+
+      await updatePatientNotesAndStatusDoc(
+        activeClinicId,
+        patientId,
+        noteResult.ok
+          ? { status: nextStatus, clinicNotes: noteResult.notes }
+          : { status: nextStatus },
+        { uid: firebaseUser.uid, activity }
+      );
+      showFeedback(
+        'success',
+        noteResult.ok
+          ? `Logged staff outreach for ${patient.name}.`
+          : `Resolved contact request for ${patient.name} in activity log (25-note cap reached; historical notes preserved).`
+      );
     } catch (err) {
       showFeedback(
         'error',
@@ -1172,19 +1223,24 @@ export default function App() {
   };
 
   const handleUpdatePatientStatus = async (patientId: string, status: FollowUpStatus) => {
-    if (!activeClinicId) return;
+    if (!firebaseUser || !activeClinicId) return;
     const patient = patients.find((p) => p.id === patientId);
     if (!patient) return;
 
     setIsSaving(true);
     try {
-      await updatePatientNotesAndStatusDoc(activeClinicId, patientId, { status });
-      await logActivity({
+      const activity = buildActivityRecord({
         type: 'note',
         title: `Status updated for ${patient.name}`,
-        detail: `Follow-up tracking status changed to ${status}.`,
+        detail: `Follow-up tracking status changed to ${status} by ${authenticatedActorLabel}.`,
         patientId,
       });
+      await updatePatientNotesAndStatusDoc(
+        activeClinicId,
+        patientId,
+        { status },
+        { uid: firebaseUser.uid, activity }
+      );
       showFeedback('success', `Updated ${patient.name} status to ${status}.`);
     } catch (err) {
       showFeedback(

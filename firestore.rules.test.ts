@@ -13,6 +13,7 @@ import {
   Timestamp,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -2147,6 +2148,449 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
     );
     await assertSucceeds(getDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-1501')));
   });
+
+  it('16. Phase 6B.2 Patient Lifecycle: backward compatibility for legacy patients, active creation, owner/clinician archive & restore, and staff/revoked/delete blocks', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const ctxB = await seedClinicWithOwner(USER_B_UID, 'beta@example.org', CLINIC_B);
+    const dbA = ctxA.firestore();
+    const dbB = ctxB.firestore();
+
+    const CLINICIAN_A_UID = 'uid-clinician-alpha';
+    await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+      const adminDb = adminCtx.firestore();
+      // Active non-owner clinician and active staff in Clinic A
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'members', CLINICIAN_A_UID), {
+        uid: CLINICIAN_A_UID,
+        clinicId: CLINIC_A,
+        email: 'clinician@example.org',
+        displayName: 'Dr. Priya Patel',
+        role: 'clinician',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        uid: STAFF_A_UID,
+        clinicId: CLINIC_A,
+        email: 'staff@example.org',
+        displayName: 'Staff Coordinator',
+        role: 'staff',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      });
+      // Legacy patient created BEFORE Stage 6B.2 (no recordStatus field)
+      await setDoc(
+        doc(adminDb, 'clinics', CLINIC_A, 'patients', 'MF-LEGACY-1'),
+        buildPatientPayload(CLINIC_A, 'MF-LEGACY-1', USER_A_UID)
+      );
+      await setDoc(
+        doc(adminDb, 'clinics', CLINIC_A, 'appointments', 'APT-LEGACY-1'),
+        buildAppointmentPayload(CLINIC_A, 'APT-LEGACY-1', 'MF-LEGACY-1', USER_A_UID)
+      );
+    });
+
+    const clinicianDb = testEnv
+      .authenticatedContext(CLINICIAN_A_UID, { email: 'clinician@example.org', email_verified: true })
+      .firestore();
+    const staffDb = testEnv
+      .authenticatedContext(STAFF_A_UID, { email: 'staff@example.org', email_verified: true })
+      .firestore();
+
+    // 1. Existing patient without recordStatus remains readable and updatable
+    await assertSucceeds(getDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-LEGACY-1')));
+    await assertSucceeds(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-LEGACY-1'), {
+        phone: '(555) 014-9999',
+        updatedAt: serverTimestamp(),
+        updatedByUid: STAFF_A_UID,
+      })
+    );
+
+    // 2. New patients can be created with recordStatus: 'active' (and cannot be created already archived)
+    await assertSucceeds(
+      setDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2'), {
+        ...buildPatientPayload(CLINIC_A, 'MF-NEW-6B2', STAFF_A_UID),
+        recordStatus: 'active',
+      })
+    );
+    await assertFails(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-NEW-ARCH'), {
+        ...buildPatientPayload(CLINIC_A, 'MF-NEW-ARCH', USER_A_UID),
+        recordStatus: 'archived',
+        archivedAt: serverTimestamp(),
+        archivedByUid: USER_A_UID,
+      })
+    );
+
+    // 5 & 6. Staff cannot archive, restore, modify archive metadata, or spoof updatedByUid
+    await assertFails(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2'), {
+        recordStatus: 'archived',
+        archivedAt: serverTimestamp(),
+        archivedByUid: STAFF_A_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: STAFF_A_UID,
+      })
+    );
+    await assertFails(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2'), {
+        name: 'Updated By Staff',
+        recordStatus: 'archived',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-LEGACY-1'), {
+        phone: '(555) 014-7777',
+        updatedAt: serverTimestamp(),
+        updatedByUid: USER_A_UID, // spoofed updatedByUid
+      })
+    );
+
+    // 3. Owner can archive and restore patients (including legacy patients without recordStatus)
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-LEGACY-1'), {
+        recordStatus: 'archived',
+        archivedAt: serverTimestamp(),
+        archivedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: USER_A_UID,
+      })
+    );
+    // Historical appointments remain accessible while patient is archived
+    await assertSucceeds(getDoc(doc(dbA, 'clinics', CLINIC_A, 'appointments', 'APT-LEGACY-1')));
+    // Staff cannot restore archived patient
+    await assertFails(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-LEGACY-1'), {
+        recordStatus: 'active',
+        archivedAt: deleteField(),
+        archivedByUid: deleteField(),
+        updatedAt: serverTimestamp(),
+        updatedByUid: STAFF_A_UID,
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-LEGACY-1'), {
+        recordStatus: 'active',
+        archivedAt: deleteField(),
+        archivedByUid: deleteField(),
+        updatedAt: serverTimestamp(),
+        updatedByUid: USER_A_UID,
+      })
+    );
+
+    // 4. Clinician (non-owner) can archive and restore patients, but cannot forge archivedByUid
+    await assertFails(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2'), {
+        recordStatus: 'archived',
+        archivedAt: serverTimestamp(),
+        archivedByUid: USER_A_UID, // forged actor UID
+        updatedAt: serverTimestamp(),
+        updatedByUid: CLINICIAN_A_UID,
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2'), {
+        recordStatus: 'archived',
+        archivedAt: serverTimestamp(),
+        archivedByUid: CLINICIAN_A_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: CLINICIAN_A_UID,
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2'), {
+        recordStatus: 'active',
+        archivedAt: null,
+        archivedByUid: null,
+        updatedAt: serverTimestamp(),
+        updatedByUid: CLINICIAN_A_UID,
+      })
+    );
+
+    // 7. Revoked clinician cannot archive or restore patients
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'members', CLINICIAN_A_UID), {
+        status: 'revoked',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2'), {
+        recordStatus: 'archived',
+        archivedAt: serverTimestamp(),
+        archivedByUid: CLINICIAN_A_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: CLINICIAN_A_UID,
+      })
+    );
+
+    // 9. Clinic isolation: Clinic B owner cannot read, archive, or modify Clinic A patient
+    await assertFails(getDoc(doc(dbB, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2')));
+    await assertFails(
+      updateDoc(doc(dbB, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2'), {
+        recordStatus: 'archived',
+        archivedAt: serverTimestamp(),
+        archivedByUid: USER_B_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: USER_B_UID,
+      })
+    );
+
+    // 8. Permanent patient deletion is disabled for EVERY role (including Owner)
+    await assertFails(deleteDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2')));
+    await assertFails(deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2')));
+    await assertFails(deleteDoc(doc(dbB, 'clinics', CLINIC_A, 'patients', 'MF-NEW-6B2')));
+  });
+
+  it('17. Phase 6B.2 Clinic Notes: validates every clinicNotes entry (not only index 0) and blocks historical note rewriting or deletion', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const dbA = ctxA.firestore();
+
+    await assertSucceeds(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        uid: STAFF_A_UID,
+        clinicId: CLINIC_A,
+        email: 'staff@example.org',
+        displayName: 'Staff Coordinator',
+        role: 'staff',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    const staffDb = testEnv
+      .authenticatedContext(STAFF_A_UID, { email: 'staff@example.org', email_verified: true })
+      .firestore();
+
+    const validNote1 = {
+      id: 'N-1',
+      author: 'Dr. Claire Bennett, MD',
+      createdAt: '2026-12-16',
+      category: 'Coordination',
+      text: 'Initial verified note.',
+    };
+
+    // 10. Index 0 valid, index 1 invalid (oversized text / empty author / extra field) must fail on create
+    await assertFails(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-BAD-NOTE-IDX1'), {
+        ...buildPatientPayload(CLINIC_A, 'MF-BAD-NOTE-IDX1', USER_A_UID),
+        clinicNotes: [
+          validNote1,
+          {
+            id: 'N-2',
+            author: 'Staff Coordinator',
+            createdAt: '2026-12-16',
+            category: 'Coordination',
+            text: 'Z'.repeat(1001),
+          },
+        ],
+      })
+    );
+    await assertFails(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-BAD-NOTE-AUTH'), {
+        ...buildPatientPayload(CLINIC_A, 'MF-BAD-NOTE-AUTH', USER_A_UID),
+        clinicNotes: [
+          validNote1,
+          {
+            id: 'N-2',
+            author: '',
+            createdAt: '2026-12-16',
+            category: 'Scheduling',
+            text: 'Empty author at index 1.',
+          },
+        ],
+      })
+    );
+
+    // Valid multi-note create succeeds
+    await assertSucceeds(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-NOTES-1'), {
+        ...buildPatientPayload(CLINIC_A, 'MF-NOTES-1', USER_A_UID),
+        clinicNotes: [validNote1],
+      })
+    );
+
+    // 11. Prepending 1 valid new note while preserving existing notes verbatim succeeds
+    const validNote2 = {
+      id: 'N-2',
+      author: 'Staff Coordinator',
+      createdAt: '2026-12-17',
+      category: 'Scheduling',
+      text: 'Confirmed morning appointment slot.',
+    };
+    await assertSucceeds(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-NOTES-1'), {
+        clinicNotes: [validNote2, validNote1],
+        updatedAt: serverTimestamp(),
+        updatedByUid: STAFF_A_UID,
+      })
+    );
+
+    // Cannot rewrite historical note authorship or content (neither in-place nor while prepending)
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-NOTES-1'), {
+        clinicNotes: [
+          validNote2,
+          { ...validNote1, author: 'Forged Author' },
+        ],
+        updatedAt: serverTimestamp(),
+        updatedByUid: USER_A_UID,
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-NOTES-1'), {
+        clinicNotes: [
+          {
+            id: 'N-3',
+            author: 'Dr. Claire Bennett, MD',
+            createdAt: '2026-12-17',
+            category: 'Administrative',
+            text: 'Adding note while tampering prior note.',
+          },
+          validNote2,
+          { ...validNote1, text: 'Rewritten historical text!' },
+        ],
+        updatedAt: serverTimestamp(),
+        updatedByUid: USER_A_UID,
+      })
+    );
+
+    // Cannot delete historical notes
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-NOTES-1'), {
+        clinicNotes: [validNote2],
+        updatedAt: serverTimestamp(),
+        updatedByUid: USER_A_UID,
+      })
+    );
+  });
+
+  it('18. Phase 6B.2 Check-In Deletion Protection: blocks non-owner members from deleting Reviewed or patient-portal check-ins while allowing owner-only deletion', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const ctxB = await seedClinicWithOwner(USER_B_UID, 'beta@example.org', CLINIC_B);
+    const dbA = ctxA.firestore();
+    const dbB = ctxB.firestore();
+
+    const CLINICIAN_A_UID = 'uid-clinician-alpha';
+    await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+      const adminDb = adminCtx.firestore();
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'members', CLINICIAN_A_UID), {
+        uid: CLINICIAN_A_UID,
+        clinicId: CLINIC_A,
+        email: 'clinician@example.org',
+        displayName: 'Dr. Priya Patel',
+        role: 'clinician',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        uid: STAFF_A_UID,
+        clinicId: CLINIC_A,
+        email: 'staff@example.org',
+        displayName: 'Staff Coordinator',
+        role: 'staff',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(
+        doc(adminDb, 'clinics', CLINIC_A, 'patients', 'MF-CHK-1'),
+        buildPatientPayload(CLINIC_A, 'MF-CHK-1', USER_A_UID)
+      );
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'checkIns', 'CHK-REVIEWED-1'), {
+        id: 'CHK-REVIEWED-1',
+        clinicId: CLINIC_A,
+        patientId: 'MF-CHK-1',
+        patientName: 'Arthur Pendelton',
+        submittedAt: '2026-12-16 09:00 AM',
+        feeling: 'Feeling well',
+        concernsForDoctor: 'None',
+        completedCareTasks: 'Yes, all tasks',
+        contactRequested: false,
+        preferredContactMethod: 'No Contact Needed',
+        lastScheduledVisit: '2026-11-10',
+        customAnswers: {},
+        reviewStatus: 'Reviewed',
+        reviewedBy: 'Dr. Claire Bennett, MD',
+        reviewedAt: '2026-12-16 10:00 AM',
+        source: 'staff-preview',
+        createdByUid: USER_A_UID,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'checkIns', 'CHK-PORTAL-1'), {
+        id: 'CHK-PORTAL-1',
+        clinicId: CLINIC_A,
+        patientId: 'MF-CHK-1',
+        patientName: 'Arthur Pendelton',
+        submittedAt: '2026-12-17 09:00 UTC',
+        feeling: 'Minor concerns',
+        concernsForDoctor: 'Mild morning dizziness.',
+        completedCareTasks: 'Yes, all tasks',
+        contactRequested: true,
+        preferredContactMethod: 'Phone Call',
+        lastScheduledVisit: '2026-11-10',
+        customAnswers: {},
+        reviewStatus: 'Awaiting Clinic Review',
+        source: 'patient-portal',
+        invitationId: 'INV-PORTAL-1',
+        appointmentId: 'APT-PORTAL-1',
+        appointmentDate: '2026-12-22',
+        doctorName: 'Dr. Claire Bennett, MD',
+        additionalNotes: 'Prefer morning callback.',
+        createdByUid: USER_A_UID,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    const clinicianDb = testEnv
+      .authenticatedContext(CLINICIAN_A_UID, { email: 'clinician@example.org', email_verified: true })
+      .firestore();
+    const staffDb = testEnv
+      .authenticatedContext(STAFF_A_UID, { email: 'staff@example.org', email_verified: true })
+      .firestore();
+
+    // 12. Non-owner members (staff and non-owner clinician) cannot delete Reviewed check-ins
+    await assertFails(deleteDoc(doc(staffDb, 'clinics', CLINIC_A, 'checkIns', 'CHK-REVIEWED-1')));
+    await assertFails(deleteDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'checkIns', 'CHK-REVIEWED-1')));
+
+    // 13. Non-owner members cannot delete patient-portal check-ins
+    await assertFails(deleteDoc(doc(staffDb, 'clinics', CLINIC_A, 'checkIns', 'CHK-PORTAL-1')));
+    await assertFails(deleteDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'checkIns', 'CHK-PORTAL-1')));
+
+    // One-way Awaiting Clinic Review -> Reviewed transition still works, and cannot revert back
+    await assertSucceeds(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'checkIns', 'CHK-PORTAL-1'), {
+        reviewStatus: 'Reviewed',
+        reviewedBy: 'Dr. Priya Patel',
+        reviewedAt: '2026-12-17 10:00 UTC',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'checkIns', 'CHK-PORTAL-1'), {
+        reviewStatus: 'Awaiting Clinic Review',
+        reviewedBy: 'Dr. Claire Bennett, MD',
+        reviewedAt: '2026-12-17 10:05 UTC',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 14. Clinic B owner cannot delete Clinic A check-ins; Clinic A owner can delete under owner-only policy
+    await assertFails(deleteDoc(doc(dbB, 'clinics', CLINIC_A, 'checkIns', 'CHK-REVIEWED-1')));
+    await assertSucceeds(deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'checkIns', 'CHK-REVIEWED-1')));
+    await assertSucceeds(deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'checkIns', 'CHK-PORTAL-1')));
+  });
 });
+
 
 

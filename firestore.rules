@@ -66,18 +66,76 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid;
     }
 
+    function isClinicOwnerOrClinician(clinicId) {
+      return isClinicMember(clinicId)
+        && (
+          get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role == 'clinician'
+          || get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid
+        );
+    }
+
+    function existingPatientRecordStatus(ext) {
+      return ('recordStatus' in ext) ? ext.recordStatus : 'active';
+    }
+
     // -------------------------------------------------------------------------
     // Nested Schema Helpers
     // -------------------------------------------------------------------------
     function isValidClinicNote(note) {
       return note is map
-        && note.keys().hasAll(['id', 'author', 'createdAt', 'category', 'text'])
+        && note.size() == 5
         && note.keys().hasOnly(['id', 'author', 'createdAt', 'category', 'text'])
         && note.id is string && note.id.size() >= 1 && note.id.size() <= 64
         && note.author is string && note.author.size() >= 1 && note.author.size() <= 120
         && note.createdAt is string && note.createdAt.size() >= 4 && note.createdAt.size() <= 20
         && note.category in ['Coordination', 'Scheduling', 'Administrative']
         && note.text is string && note.text.size() >= 1 && note.text.size() <= 1000;
+    }
+
+    function hasValidClinicNotes(notes) {
+      return notes is list
+        && notes.size() <= 25
+        && (notes.size() < 1 || isValidClinicNote(notes[0]))
+        && (notes.size() < 2 || isValidClinicNote(notes[1]))
+        && (notes.size() < 3 || isValidClinicNote(notes[2]))
+        && (notes.size() < 4 || isValidClinicNote(notes[3]))
+        && (notes.size() < 5 || isValidClinicNote(notes[4]))
+        && (notes.size() < 6 || isValidClinicNote(notes[5]))
+        && (notes.size() < 7 || isValidClinicNote(notes[6]))
+        && (notes.size() < 8 || isValidClinicNote(notes[7]))
+        && (notes.size() < 9 || isValidClinicNote(notes[8]))
+        && (notes.size() < 10 || isValidClinicNote(notes[9]))
+        && (notes.size() < 11 || isValidClinicNote(notes[10]))
+        && (notes.size() < 12 || isValidClinicNote(notes[11]))
+        && (notes.size() < 13 || isValidClinicNote(notes[12]))
+        && (notes.size() < 14 || isValidClinicNote(notes[13]))
+        && (notes.size() < 15 || isValidClinicNote(notes[14]))
+        && (notes.size() < 16 || isValidClinicNote(notes[15]))
+        && (notes.size() < 17 || isValidClinicNote(notes[16]))
+        && (notes.size() < 18 || isValidClinicNote(notes[17]))
+        && (notes.size() < 19 || isValidClinicNote(notes[18]))
+        && (notes.size() < 20 || isValidClinicNote(notes[19]))
+        && (notes.size() < 21 || isValidClinicNote(notes[20]))
+        && (notes.size() < 22 || isValidClinicNote(notes[21]))
+        && (notes.size() < 23 || isValidClinicNote(notes[22]))
+        && (notes.size() < 24 || isValidClinicNote(notes[23]))
+        && (notes.size() < 25 || isValidClinicNote(notes[24]));
+    }
+
+    function isValidClinicNotesAppend(incNotes, extNotes) {
+      return incNotes is list
+        && incNotes.size() <= 25
+        && incNotes.size() == extNotes.size() + 1
+        && (
+          (extNotes.size() == 0 && isValidClinicNote(incNotes[0]))
+          || (
+            extNotes.size() > 0
+            && (
+              (isValidClinicNote(incNotes[0]) && incNotes[1:incNotes.size()] == extNotes)
+              || (isValidClinicNote(incNotes[extNotes.size()]) && incNotes[0:extNotes.size()] == extNotes)
+            )
+          )
+        );
     }
 
     function isValidStaffDoctor(doc) {
@@ -191,7 +249,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'clinicId', 'name', 'age', 'phone', 'email', 'careCategory',
           'assignedDoctorId', 'assignedDoctorName', 'lastAppointment', 'nextFollowUp',
-          'status', 'preferredChannel', 'clinicNotes', 'createdByUid', 'createdAt', 'updatedAt'
+          'status', 'preferredChannel', 'clinicNotes', 'createdByUid', 'createdAt', 'updatedAt',
+          'recordStatus', 'archivedAt', 'archivedByUid', 'updatedByUid'
         ])
         && data.id == patientId
         && data.clinicId == clinicId
@@ -206,8 +265,24 @@ service cloud.firestore {
         && (data.nextFollowUp == null || (data.nextFollowUp is string && data.nextFollowUp.size() <= 20))
         && data.status in ['Upcoming', 'Completed', 'Overdue', 'Contact Requested', 'Awaiting Clinic Review']
         && data.preferredChannel in ['Phone', 'Portal', 'SMS Reminder']
-        && data.clinicNotes is list && data.clinicNotes.size() <= 25 && (data.clinicNotes.size() == 0 || isValidClinicNote(data.clinicNotes[0]))
-        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.clinicNotes is list && data.clinicNotes.size() <= 25
+        && (!('recordStatus' in data) || data.recordStatus in ['active', 'archived'])
+        && (!('updatedByUid' in data) || isValidId(data.updatedByUid))
+        && (
+          (
+            (!('recordStatus' in data) || data.recordStatus == 'active')
+            && (!('archivedAt' in data) || data.archivedAt == null)
+            && (!('archivedByUid' in data) || data.archivedByUid == null)
+          )
+          ||
+          (
+            'recordStatus' in data
+            && data.recordStatus == 'archived'
+            && 'archivedAt' in data && data.archivedAt is timestamp
+            && 'archivedByUid' in data && isValidId(data.archivedByUid)
+          )
+        )
+        && isValidId(data.createdByUid)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -889,6 +964,11 @@ service cloud.firestore {
           && isValidId(patientId)
           && isClinicMember(clinicId)
           && isValidPatient(incoming(), clinicId, patientId)
+          && hasValidClinicNotes(incoming().clinicNotes)
+          && (!('recordStatus' in incoming()) || incoming().recordStatus == 'active')
+          && (!('archivedAt' in incoming()) || incoming().archivedAt == null)
+          && (!('archivedByUid' in incoming()) || incoming().archivedByUid == null)
+          && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
           && incoming().createdByUid == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -901,19 +981,46 @@ service cloud.firestore {
           && incoming().createdByUid == existing().createdByUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && (!('updatedByUid' in existing()) || 'updatedByUid' in incoming())
+          && (!('updatedByUid' in incoming().diff(existing()).affectedKeys()) || ('updatedByUid' in incoming() && incoming().updatedByUid == request.auth.uid))
+          && (!('clinicNotes' in incoming().diff(existing()).affectedKeys()) || isValidClinicNotesAppend(incoming().clinicNotes, existing().clinicNotes))
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'age', 'phone', 'email', 'careCategory', 'assignedDoctorId',
-              'assignedDoctorName', 'lastAppointment', 'nextFollowUp', 'status', 'preferredChannel', 'updatedAt'
+              'assignedDoctorName', 'lastAppointment', 'nextFollowUp', 'status',
+              'preferredChannel', 'updatedAt', 'updatedByUid'
             ])
             ||
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'lastAppointment', 'nextFollowUp', 'status', 'clinicNotes', 'updatedAt'
+              'lastAppointment', 'nextFollowUp', 'status', 'clinicNotes', 'updatedAt', 'updatedByUid'
             ])
             ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['clinicNotes', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['clinicNotes', 'updatedAt', 'updatedByUid'])
+            ||
+            (
+              isClinicOwnerOrClinician(clinicId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'recordStatus', 'archivedAt', 'archivedByUid', 'updatedAt', 'updatedByUid'
+              ])
+              && 'recordStatus' in incoming()
+              && (
+                (
+                  incoming().recordStatus == 'archived'
+                  && existingPatientRecordStatus(existing()) == 'active'
+                  && 'archivedAt' in incoming() && incoming().archivedAt == request.time
+                  && 'archivedByUid' in incoming() && incoming().archivedByUid == request.auth.uid
+                )
+                ||
+                (
+                  incoming().recordStatus == 'active'
+                  && existingPatientRecordStatus(existing()) == 'archived'
+                  && (!('archivedAt' in incoming()) || incoming().archivedAt == null)
+                  && (!('archivedByUid' in incoming()) || incoming().archivedByUid == null)
+                )
+              )
+            )
           );
-        allow delete: if isValidId(clinicId) && isValidId(patientId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow delete: if false;
       }
 
       // Follow-Up Appointments
@@ -988,8 +1095,9 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && existing().reviewStatus == 'Awaiting Clinic Review'
+          && incoming().reviewStatus == 'Reviewed'
           && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'reviewedBy', 'reviewedAt', 'updatedAt']);
-        allow delete: if isValidId(clinicId) && isValidId(checkInId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow delete: if isValidId(clinicId) && isValidId(checkInId) && isClinicOwner(clinicId) && existing().clinicId == clinicId;
       }
 
       // Patient Portal Invitations (Clinic-Scoped; Synchronized Atomically With /portalPublicInvites)

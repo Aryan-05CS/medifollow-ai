@@ -105,8 +105,15 @@ export interface ClinicianNote {
   text: string;
 }
 
+export type FirestoreTimestampLike =
+  | string
+  | { seconds: number; nanoseconds: number; toDate?: () => Date };
+
+export type PatientRecordStatus = 'active' | 'archived';
+
 export interface Patient {
   id: string;
+  clinicId?: string;
   name: string;
   age: number;
   phone: string;
@@ -119,6 +126,13 @@ export interface Patient {
   status: FollowUpStatus;
   preferredChannel: 'Phone' | 'Portal' | 'SMS Reminder';
   clinicNotes: ClinicianNote[];
+  recordStatus?: PatientRecordStatus;
+  archivedAt?: FirestoreTimestampLike | null;
+  archivedByUid?: string | null;
+  createdByUid?: string;
+  createdAt?: FirestoreTimestampLike;
+  updatedAt?: FirestoreTimestampLike;
+  updatedByUid?: string;
 }
 
 export interface Appointment {
@@ -249,11 +263,13 @@ export interface PortalSubmission {
 
 export interface ActivityItem {
   id: string;
+  clinicId?: string;
   timestamp: string;
   type: 'appointment' | 'check-in' | 'patient' | 'contact' | 'note';
   title: string;
   detail: string;
   patientId?: string;
+  createdByUid?: string;
 }
 
 export interface QuestionnaireQuestion {

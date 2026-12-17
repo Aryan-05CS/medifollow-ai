@@ -254,6 +254,20 @@
           "type": "array",
           "description": "Bounded list of coordination notes (max 25)"
         },
+        "recordStatus": {
+          "type": "string",
+          "enum": ["active", "archived"]
+        },
+        "archivedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "archivedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "createdByUid": {
           "type": "string",
           "minLength": 1,
@@ -266,6 +280,12 @@
         "updatedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         }
       },
       "required": [

@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -34,6 +35,14 @@ import {
   sanitizeCustomAnswers,
   sanitizeId,
 } from '../utils/sanitization';
+import {
+  MAX_EMBEDDED_CLINIC_NOTES,
+  assertPatientIdAvailableForCreate,
+  buildActivityWritePayload,
+  buildArchivePatientPayload,
+  buildCreatePatientPayload,
+  buildRestorePatientPayload,
+} from '../utils/patientHelpers';
 
 export { sanitizeId, sanitizeClinicNotes, sanitizeCustomAnswers };
 
@@ -214,6 +223,7 @@ export async function seedClinicSampleRecords(
       ...p,
       clinicId,
       clinicNotes: p.clinicNotes.slice(0, 25),
+      recordStatus: 'active',
       createdByUid: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -283,34 +293,39 @@ export async function resetClinicSampleRecords(
   await seedClinicSampleRecords(clinicId, uid);
 }
 
+export interface AtomicActivityOptions {
+  uid?: string;
+  activity?: ActivityItem;
+}
+
 export async function createPatientDoc(
   clinicId: string,
   uid: string,
   patient: Patient,
-  initialApt?: Appointment
+  initialApt?: Appointment,
+  options?: {
+    existingPatientIds?: ReadonlySet<string>;
+    activity?: ActivityItem;
+  }
 ): Promise<void> {
+  assertPatientIdAvailableForCreate(patient.id, options?.existingPatientIds);
+
   const batch = writeBatch(db);
   const patientRef = doc(db, 'clinics', clinicId, 'patients', patient.id);
 
-  batch.set(patientRef, {
-    id: patient.id,
-    clinicId,
-    name: clampStr(patient.name, 120),
-    age: patient.age,
-    phone: clampStr(patient.phone, 40),
-    email: clampStr(patient.email, 160),
-    careCategory: patient.careCategory,
-    assignedDoctorId: clampStr(patient.assignedDoctorId, 64),
-    assignedDoctorName: clampStr(patient.assignedDoctorName, 120),
-    lastAppointment: clampStr(patient.lastAppointment, 20),
-    nextFollowUp: patient.nextFollowUp ? clampStr(patient.nextFollowUp, 20) : null,
-    status: patient.status,
-    preferredChannel: patient.preferredChannel,
-    clinicNotes: sanitizeClinicNotes(patient.clinicNotes),
-    createdByUid: uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  // Note: firestore.rules patients allow update requires createdAt == existing().createdAt
+  // and mutually exclusive affectedKeys() groups, preventing silent overwrite of existing
+  // patient documents even without changing rules. (Single-doc get() on non-existent docs
+  // is disallowed by existing().clinicId == clinicId in current rules.)
+  batch.set(
+    patientRef,
+    buildCreatePatientPayload({
+      clinicId,
+      uid,
+      patient,
+      timestampValue: serverTimestamp(),
+    })
+  );
 
   if (initialApt) {
     const aptRef = doc(db, 'clinics', clinicId, 'appointments', initialApt.id);
@@ -324,6 +339,19 @@ export async function createPatientDoc(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+  }
+
+  if (options?.activity) {
+    const activityRef = doc(db, 'clinics', clinicId, 'activities', options.activity.id);
+    batch.set(
+      activityRef,
+      buildActivityWritePayload({
+        clinicId,
+        uid,
+        activity: { ...options.activity, patientId: options.activity.patientId ?? patient.id },
+        timestampValue: serverTimestamp(),
+      })
+    );
   }
 
   try {
@@ -341,12 +369,13 @@ export async function updatePatientDoc(
   clinicId: string,
   updated: Patient,
   relatedAppointments: Appointment[],
-  relatedCheckIns: CheckInSubmission[]
+  relatedCheckIns: CheckInSubmission[],
+  options?: AtomicActivityOptions
 ): Promise<void> {
   const batch = writeBatch(db);
   const patientRef = doc(db, 'clinics', clinicId, 'patients', updated.id);
 
-  batch.update(patientRef, {
+  const patientUpdatePayload: Record<string, unknown> = {
     name: clampStr(updated.name, 120),
     age: updated.age,
     phone: clampStr(updated.phone, 40),
@@ -359,7 +388,12 @@ export async function updatePatientDoc(
     status: updated.status,
     preferredChannel: updated.preferredChannel,
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (options?.uid) {
+    patientUpdatePayload.updatedByUid = options.uid;
+  }
+
+  batch.update(patientRef, patientUpdatePayload);
 
   relatedAppointments
     .filter((apt) => apt.status !== 'Completed')
@@ -371,6 +405,19 @@ export async function updatePatientDoc(
         updatedAt: serverTimestamp(),
       });
     });
+
+  if (options?.activity && options?.uid) {
+    const activityRef = doc(db, 'clinics', clinicId, 'activities', options.activity.id);
+    batch.set(
+      activityRef,
+      buildActivityWritePayload({
+        clinicId,
+        uid: options.uid,
+        activity: { ...options.activity, patientId: options.activity.patientId ?? updated.id },
+        timestampValue: serverTimestamp(),
+      })
+    );
+  }
 
   // Note: checkIns rules lock updates once Reviewed; patientName remains a historical snapshot
   void relatedCheckIns;
@@ -390,7 +437,8 @@ export async function deletePatientCascadeDoc(
   clinicId: string,
   patientId: string,
   appointmentIds: string[],
-  checkInIds: string[]
+  checkInIds: string[],
+  options?: AtomicActivityOptions
 ): Promise<void> {
   const batch = writeBatch(db);
   batch.delete(doc(db, 'clinics', clinicId, 'patients', patientId));
@@ -400,6 +448,19 @@ export async function deletePatientCascadeDoc(
   checkInIds.forEach((id) =>
     batch.delete(doc(db, 'clinics', clinicId, 'checkIns', id))
   );
+
+  if (options?.activity && options?.uid) {
+    const activityRef = doc(db, 'clinics', clinicId, 'activities', options.activity.id);
+    batch.set(
+      activityRef,
+      buildActivityWritePayload({
+        clinicId,
+        uid: options.uid,
+        activity: { ...options.activity, patientId: options.activity.patientId ?? patientId },
+        timestampValue: serverTimestamp(),
+      })
+    );
+  }
 
   try {
     await batch.commit();
@@ -417,7 +478,8 @@ export async function createAppointmentDoc(
   uid: string,
   apt: Appointment,
   patientNextFollowUp: string,
-  patientStatus: FollowUpStatus
+  patientStatus: FollowUpStatus,
+  activity?: ActivityItem
 ): Promise<void> {
   const batch = writeBatch(db);
   const aptRef = doc(db, 'clinics', clinicId, 'appointments', apt.id);
@@ -438,7 +500,21 @@ export async function createAppointmentDoc(
     nextFollowUp: clampStr(patientNextFollowUp, 20),
     status: patientStatus,
     updatedAt: serverTimestamp(),
+    updatedByUid: uid,
   });
+
+  if (activity) {
+    const activityRef = doc(db, 'clinics', clinicId, 'activities', activity.id);
+    batch.set(
+      activityRef,
+      buildActivityWritePayload({
+        clinicId,
+        uid,
+        activity: { ...activity, patientId: activity.patientId ?? apt.patientId },
+        timestampValue: serverTimestamp(),
+      })
+    );
+  }
 
   try {
     await batch.commit();
@@ -459,7 +535,8 @@ export async function updateAppointmentDoc(
     nextFollowUp: string | null;
     status: FollowUpStatus;
     lastAppointment?: string;
-  }
+  },
+  options?: AtomicActivityOptions
 ): Promise<void> {
   const batch = writeBatch(db);
   const aptRef = doc(db, 'clinics', clinicId, 'appointments', apt.id);
@@ -489,7 +566,23 @@ export async function updateAppointmentDoc(
     if (patientSync.lastAppointment) {
       updatePayload.lastAppointment = clampStr(patientSync.lastAppointment, 20);
     }
+    if (options?.uid) {
+      updatePayload.updatedByUid = options.uid;
+    }
     batch.update(patientRef, updatePayload);
+  }
+
+  if (options?.activity && options?.uid) {
+    const activityRef = doc(db, 'clinics', clinicId, 'activities', options.activity.id);
+    batch.set(
+      activityRef,
+      buildActivityWritePayload({
+        clinicId,
+        uid: options.uid,
+        activity: { ...options.activity, patientId: options.activity.patientId ?? apt.patientId },
+        timestampValue: serverTimestamp(),
+      })
+    );
   }
 
   try {
@@ -510,19 +603,37 @@ export async function deleteAppointmentDoc(
     patientId: string;
     nextFollowUp: string | null;
     status: FollowUpStatus;
-  }
+  },
+  options?: AtomicActivityOptions
 ): Promise<void> {
   const batch = writeBatch(db);
   batch.delete(doc(db, 'clinics', clinicId, 'appointments', appointmentId));
 
   if (patientSync) {
-    batch.update(doc(db, 'clinics', clinicId, 'patients', patientSync.patientId), {
+    const patientUpdate: Record<string, unknown> = {
       nextFollowUp: patientSync.nextFollowUp
         ? clampStr(patientSync.nextFollowUp, 20)
         : null,
       status: patientSync.status,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (options?.uid) {
+      patientUpdate.updatedByUid = options.uid;
+    }
+    batch.update(doc(db, 'clinics', clinicId, 'patients', patientSync.patientId), patientUpdate);
+  }
+
+  if (options?.activity && options?.uid) {
+    const activityRef = doc(db, 'clinics', clinicId, 'activities', options.activity.id);
+    batch.set(
+      activityRef,
+      buildActivityWritePayload({
+        clinicId,
+        uid: options.uid,
+        activity: options.activity,
+        timestampValue: serverTimestamp(),
+      })
+    );
   }
 
   try {
@@ -542,10 +653,21 @@ export async function updatePatientNotesAndStatusDoc(
   payload: {
     clinicNotes?: Patient['clinicNotes'];
     status?: FollowUpStatus;
-  }
+  },
+  options?: AtomicActivityOptions
 ): Promise<void> {
   const path = `clinics/${clinicId}/patients/${patientId}`;
+  if (
+    payload.clinicNotes !== undefined &&
+    payload.clinicNotes.length > MAX_EMBEDDED_CLINIC_NOTES
+  ) {
+    throw new Error(
+      `Cannot save more than ${MAX_EMBEDDED_CLINIC_NOTES} embedded coordination notes without truncating history.`
+    );
+  }
+
   try {
+    const batch = writeBatch(db);
     const updateFields: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
     };
@@ -555,7 +677,25 @@ export async function updatePatientNotesAndStatusDoc(
     if (payload.status !== undefined) {
       updateFields.status = payload.status;
     }
-    await updateDoc(doc(db, 'clinics', clinicId, 'patients', patientId), updateFields);
+    if (options?.uid) {
+      updateFields.updatedByUid = options.uid;
+    }
+    batch.update(doc(db, 'clinics', clinicId, 'patients', patientId), updateFields);
+
+    if (options?.activity && options?.uid) {
+      const activityRef = doc(db, 'clinics', clinicId, 'activities', options.activity.id);
+      batch.set(
+        activityRef,
+        buildActivityWritePayload({
+          clinicId,
+          uid: options.uid,
+          activity: { ...options.activity, patientId: options.activity.patientId ?? patientId },
+          timestampValue: serverTimestamp(),
+        })
+      );
+    }
+
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -565,7 +705,8 @@ export async function createCheckInDoc(
   clinicId: string,
   uid: string,
   checkIn: CheckInSubmission,
-  nextPatientStatus: FollowUpStatus
+  nextPatientStatus: FollowUpStatus,
+  activity?: ActivityItem
 ): Promise<void> {
   const batch = writeBatch(db);
   const checkInRef = doc(db, 'clinics', clinicId, 'checkIns', checkIn.id);
@@ -585,7 +726,21 @@ export async function createCheckInDoc(
   batch.update(patientRef, {
     status: nextPatientStatus,
     updatedAt: serverTimestamp(),
+    updatedByUid: uid,
   });
+
+  if (activity) {
+    const activityRef = doc(db, 'clinics', clinicId, 'activities', activity.id);
+    batch.set(
+      activityRef,
+      buildActivityWritePayload({
+        clinicId,
+        uid,
+        activity: { ...activity, patientId: activity.patientId ?? checkIn.patientId },
+        timestampValue: serverTimestamp(),
+      })
+    );
+  }
 
   try {
     await batch.commit();
@@ -604,7 +759,8 @@ export async function markCheckInReviewedDoc(
   reviewedBy: string,
   reviewedAt: string,
   patientId?: string,
-  nextPatientStatus?: FollowUpStatus
+  nextPatientStatus?: FollowUpStatus,
+  options?: AtomicActivityOptions
 ): Promise<void> {
   const batch = writeBatch(db);
   const checkInRef = doc(db, 'clinics', clinicId, 'checkIns', checkInId);
@@ -617,10 +773,30 @@ export async function markCheckInReviewedDoc(
   });
 
   if (patientId && nextPatientStatus) {
-    batch.update(doc(db, 'clinics', clinicId, 'patients', patientId), {
+    const patientUpdate: Record<string, unknown> = {
       status: nextPatientStatus,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (options?.uid) {
+      patientUpdate.updatedByUid = options.uid;
+    }
+    batch.update(doc(db, 'clinics', clinicId, 'patients', patientId), patientUpdate);
+  }
+
+  if (options?.activity && options?.uid) {
+    const activityRef = doc(db, 'clinics', clinicId, 'activities', options.activity.id);
+    batch.set(
+      activityRef,
+      buildActivityWritePayload({
+        clinicId,
+        uid: options.uid,
+        activity: {
+          ...options.activity,
+          patientId: options.activity.patientId ?? patientId,
+        },
+        timestampValue: serverTimestamp(),
+      })
+    );
   }
 
   try {
@@ -634,6 +810,74 @@ export async function markCheckInReviewedDoc(
   }
 }
 
+export async function archivePatientDoc(
+  clinicId: string,
+  uid: string,
+  patientId: string,
+  activity?: ActivityItem
+): Promise<void> {
+  const path = `clinics/${clinicId}/patients/${patientId}`;
+  const batch = writeBatch(db);
+  batch.update(
+    doc(db, 'clinics', clinicId, 'patients', patientId),
+    buildArchivePatientPayload({ uid, timestampValue: serverTimestamp() })
+  );
+
+  if (activity) {
+    batch.set(
+      doc(db, 'clinics', clinicId, 'activities', activity.id),
+      buildActivityWritePayload({
+        clinicId,
+        uid,
+        activity: { ...activity, patientId: activity.patientId ?? patientId },
+        timestampValue: serverTimestamp(),
+      })
+    );
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function restorePatientDoc(
+  clinicId: string,
+  uid: string,
+  patientId: string,
+  activity?: ActivityItem
+): Promise<void> {
+  const path = `clinics/${clinicId}/patients/${patientId}`;
+  const batch = writeBatch(db);
+  batch.update(
+    doc(db, 'clinics', clinicId, 'patients', patientId),
+    buildRestorePatientPayload({
+      uid,
+      timestampValue: serverTimestamp(),
+      clearArchiveMetadataValue: deleteField(),
+    })
+  );
+
+  if (activity) {
+    batch.set(
+      doc(db, 'clinics', clinicId, 'activities', activity.id),
+      buildActivityWritePayload({
+        clinicId,
+        uid,
+        activity: { ...activity, patientId: activity.patientId ?? patientId },
+        timestampValue: serverTimestamp(),
+      })
+    );
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function createActivityDoc(
   clinicId: string,
   uid: string,
@@ -641,20 +885,15 @@ export async function createActivityDoc(
 ): Promise<void> {
   const path = `clinics/${clinicId}/activities/${activity.id}`;
   try {
-    const payload: Record<string, unknown> = {
-      id: activity.id,
-      clinicId,
-      timestamp: clampStr(activity.timestamp, 40),
-      type: activity.type,
-      title: clampStr(activity.title, 200),
-      detail: clampStr(activity.detail, 600),
-      createdByUid: uid,
-      createdAt: serverTimestamp(),
-    };
-    if (activity.patientId) {
-      payload.patientId = clampStr(activity.patientId, 64);
-    }
-    await setDoc(doc(db, 'clinics', clinicId, 'activities', activity.id), payload);
+    await setDoc(
+      doc(db, 'clinics', clinicId, 'activities', activity.id),
+      buildActivityWritePayload({
+        clinicId,
+        uid,
+        activity,
+        timestampValue: serverTimestamp(),
+      })
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

@@ -2,6 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { CareCategory, FollowUpStatus, Patient, StaffDoctor } from '../types';
 import { TODAY_ISO } from '../data/mockData';
+import {
+  PATIENT_EMAIL_MAX_LEN,
+  PATIENT_NAME_MAX_LEN,
+  PATIENT_PHONE_MAX_LEN,
+  resolveAssignedDoctorForForm,
+  validatePatientFormInput,
+} from '../utils/patientHelpers';
 
 interface AddPatientModalProps {
   isOpen: boolean;
@@ -22,10 +29,10 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
 }) => {
   const [name, setName] = useState('');
   const [age, setAge] = useState('45');
-  const [phone, setPhone] = useState('(555) 014-');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [careCategory, setCareCategory] = useState<CareCategory>('Type 2 Diabetes Care');
-  const [doctorId, setDoctorId] = useState(doctors[0]?.id ?? 'DR-01');
+  const [doctorId, setDoctorId] = useState(doctors[0]?.id ?? '');
   const [lastAppointment, setLastAppointment] = useState(TODAY_ISO);
   const [nextFollowUp, setNextFollowUp] = useState('2026-12-29');
   const [statusOverride, setStatusOverride] = useState<FollowUpStatus>('Upcoming');
@@ -43,7 +50,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
       setPhone(editingPatient.phone);
       setEmail(editingPatient.email);
       setCareCategory(editingPatient.careCategory);
-      setDoctorId(editingPatient.assignedDoctorId || doctors[0]?.id || 'DR-01');
+      setDoctorId(editingPatient.assignedDoctorId || doctors[0]?.id || '');
       setLastAppointment(editingPatient.lastAppointment);
       setNextFollowUp(editingPatient.nextFollowUp ?? '');
       setStatusOverride(editingPatient.status);
@@ -51,10 +58,10 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
     } else {
       setName('');
       setAge('45');
-      setPhone('(555) 014-');
+      setPhone('');
       setEmail('');
       setCareCategory('Type 2 Diabetes Care');
-      setDoctorId(doctors[0]?.id ?? 'DR-01');
+      setDoctorId(doctors[0]?.id ?? '');
       setLastAppointment(TODAY_ISO);
       setNextFollowUp('2026-12-29');
       setStatusOverride('Upcoming');
@@ -64,50 +71,55 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
 
   if (!isOpen) return null;
 
-  const validate = () => {
-    const nextErrors: Record<string, string> = {};
-    const trimmedName = name.trim();
-    const parsedAge = Number(age);
-    const trimmedPhone = phone.trim();
-    const trimmedEmail = email.trim();
-
-    if (!trimmedName) {
-      nextErrors.name = 'Fictional patient name is required.';
-    } else if (trimmedName.length < 2) {
-      nextErrors.name = 'Name must be at least 2 characters.';
-    }
-
-    if (!age.trim() || !Number.isInteger(parsedAge) || parsedAge < 1 || parsedAge > 120) {
-      nextErrors.age = 'Enter a whole number between 1 and 120.';
-    }
-
-    const digitsCount = trimmedPhone.replace(/\D/g, '').length;
-    if (!trimmedPhone || digitsCount < 7) {
-      nextErrors.phone = 'Enter a placeholder phone number (at least 7 digits).';
-    }
-
-    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      nextErrors.email = 'Enter a valid placeholder email address (e.g., name@example.org).';
-    }
-
-    if (!lastAppointment) {
-      nextErrors.lastAppointment = 'Last appointment date is required.';
-    }
-
-    setErrors(nextErrors);
-    return Object.keys(nextErrors).length === 0;
-  };
+  const doctorOptions: StaffDoctor[] =
+    editingPatient &&
+    editingPatient.assignedDoctorId &&
+    editingPatient.assignedDoctorName &&
+    !doctors.some((d) => d.id === editingPatient.assignedDoctorId)
+      ? [
+          {
+            id: editingPatient.assignedDoctorId,
+            name: editingPatient.assignedDoctorName,
+            role: 'Assigned Clinician',
+            specialty: '',
+            email: '',
+          },
+          ...doctors,
+        ]
+      : doctors;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validate()) return;
+    const nextErrors = validatePatientFormInput({
+      name,
+      age,
+      phone,
+      email,
+      doctorId,
+      lastAppointment,
+      nextFollowUp,
+      doctors,
+      editingPatient,
+    });
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    const assignedDoc = resolveAssignedDoctorForForm({
+      doctorId,
+      doctors,
+      editingPatient,
+    });
+    if (!assignedDoc) {
+      setErrors({
+        doctorId:
+          'No clinic doctors are configured. Add a clinician in Settings before saving a patient.',
+      });
+      return;
+    }
 
     const trimmedName = name.trim();
     const parsedAge = parseInt(age, 10);
-    const assignedDoc = doctors.find((d) => d.id === doctorId) ?? doctors[0];
-    const resolvedEmail =
-      email.trim() ||
-      `${trimmedName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@example.org`;
+    const resolvedEmail = email.trim();
 
     if (editingPatient && onUpdatePatient) {
       onUpdatePatient({
@@ -119,8 +131,8 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
         careCategory,
         assignedDoctorId: assignedDoc.id,
         assignedDoctorName: assignedDoc.name,
-        lastAppointment,
-        nextFollowUp: nextFollowUp || null,
+        lastAppointment: lastAppointment.trim(),
+        nextFollowUp: nextFollowUp.trim() || null,
         status: statusOverride,
         preferredChannel,
       });
@@ -128,8 +140,9 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
       return;
     }
 
-    const status: FollowUpStatus = nextFollowUp
-      ? nextFollowUp < TODAY_ISO
+    const cleanNextFollowUp = nextFollowUp.trim() || null;
+    const status: FollowUpStatus = cleanNextFollowUp
+      ? cleanNextFollowUp < TODAY_ISO
         ? 'Overdue'
         : 'Upcoming'
       : 'Completed';
@@ -142,8 +155,8 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
       careCategory,
       assignedDoctorId: assignedDoc.id,
       assignedDoctorName: assignedDoc.name,
-      lastAppointment,
-      nextFollowUp: nextFollowUp || null,
+      lastAppointment: lastAppointment.trim(),
+      nextFollowUp: cleanNextFollowUp,
       status,
       preferredChannel,
     });
@@ -196,6 +209,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
               </label>
               <input
                 type="text"
+                maxLength={PATIENT_NAME_MAX_LEN}
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
@@ -240,6 +254,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
               </label>
               <input
                 type="text"
+                maxLength={PATIENT_PHONE_MAX_LEN}
                 value={phone}
                 onChange={(e) => {
                   setPhone(e.target.value);
@@ -256,16 +271,17 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Email (Placeholder)
+                Email (Optional)
               </label>
               <input
                 type="email"
+                maxLength={PATIENT_EMAIL_MAX_LEN}
                 value={email}
                 onChange={(e) => {
                   setEmail(e.target.value);
                   if (errors.email) setErrors((prev) => ({ ...prev, email: '' }));
                 }}
-                placeholder="j.avery@example.org"
+                placeholder="Optional contact email"
                 className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 ${
                   errors.email ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
                 }`}
@@ -295,19 +311,32 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Assigned Doctor
+                Assigned Doctor <span className="text-rose-600">*</span>
               </label>
               <select
                 value={doctorId}
-                onChange={(e) => setDoctorId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                onChange={(e) => {
+                  setDoctorId(e.target.value);
+                  if (errors.doctorId) setErrors((prev) => ({ ...prev, doctorId: '' }));
+                }}
+                disabled={doctorOptions.length === 0}
+                className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 ${
+                  errors.doctorId ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                }`}
               >
-                {doctors.map((doc) => (
-                  <option key={doc.id} value={doc.id}>
-                    {doc.name}
-                  </option>
-                ))}
+                {doctorOptions.length === 0 ? (
+                  <option value="">No clinicians configured</option>
+                ) : (
+                  doctorOptions.map((doc) => (
+                    <option key={doc.id} value={doc.id}>
+                      {doc.name}
+                    </option>
+                  ))
+                )}
               </select>
+              {errors.doctorId && (
+                <p className="text-[11px] text-rose-600 mt-1">{errors.doctorId}</p>
+              )}
             </div>
           </div>
 
@@ -319,11 +348,19 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
               <input
                 type="date"
                 value={lastAppointment}
-                onChange={(e) => setLastAppointment(e.target.value)}
+                onChange={(e) => {
+                  setLastAppointment(e.target.value);
+                  if (errors.lastAppointment) {
+                    setErrors((prev) => ({ ...prev, lastAppointment: '' }));
+                  }
+                }}
                 className={`w-full px-3 py-2 text-sm border rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 ${
                   errors.lastAppointment ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
                 }`}
               />
+              {errors.lastAppointment && (
+                <p className="text-[11px] text-rose-600 mt-1">{errors.lastAppointment}</p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -332,9 +369,19 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
               <input
                 type="date"
                 value={nextFollowUp}
-                onChange={(e) => setNextFollowUp(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                onChange={(e) => {
+                  setNextFollowUp(e.target.value);
+                  if (errors.nextFollowUp) {
+                    setErrors((prev) => ({ ...prev, nextFollowUp: '' }));
+                  }
+                }}
+                className={`w-full px-3 py-2 text-sm border rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 ${
+                  errors.nextFollowUp ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                }`}
               />
+              {errors.nextFollowUp && (
+                <p className="text-[11px] text-rose-600 mt-1">{errors.nextFollowUp}</p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
