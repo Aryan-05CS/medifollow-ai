@@ -370,11 +370,21 @@ service cloud.firestore {
           || isValidPatientProfileFields(inc)
         )
         && (
-          !affected.hasAny(['reminderOptIn', 'reminderConsentAt', 'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid'])
+          !(
+            'reminderOptIn' in affected
+            || 'reminderConsentAt' in affected
+            || 'reminderConsentSource' in affected
+            || 'reminderOptOutAt' in affected
+            || 'reminderConsentByUid' in affected
+          )
           || isValidPatientConsentFields(inc)
         )
         && (
-          !affected.hasAny(['recordStatus', 'archivedAt', 'archivedByUid'])
+          !(
+            'recordStatus' in affected
+            || 'archivedAt' in affected
+            || 'archivedByUid' in affected
+          )
           || hasValidPatientRecordState(inc)
         );
     }
@@ -393,12 +403,8 @@ service cloud.firestore {
         );
     }
 
-    function hasValidPatientConsentUpdate(inc, ext, affected) {
-      let consentChanged = affected.hasAny([
-        'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid'
-      ]);
-      return !consentChanged || (
-        (!('reminderConsentByUid' in affected) || !('reminderConsentByUid' in inc) || inc.reminderConsentByUid == null || inc.reminderConsentByUid == request.auth.uid)
+    function hasValidPatientConsentUpdateDetail(inc, ext, affected) {
+      return (!('reminderConsentByUid' in affected) || !('reminderConsentByUid' in inc) || inc.reminderConsentByUid == null || inc.reminderConsentByUid == request.auth.uid)
         && (
           ('reminderOptIn' in inc && inc.reminderOptIn == true)
             ? (
@@ -435,10 +441,12 @@ service cloud.firestore {
     }
 
     function hasValidPatientConsentUpdate(inc, ext, affected) {
-      return !affected.hasAny([
-          'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid'
-        ])
-        || hasValidPatientConsentUpdateDetail(inc, ext, affected);
+      let consentChanged = ('reminderOptIn' in affected)
+        || ('reminderConsentAt' in affected)
+        || ('reminderConsentSource' in affected)
+        || ('reminderOptOutAt' in affected)
+        || ('reminderConsentByUid' in affected);
+      return !consentChanged || hasValidPatientConsentUpdateDetail(inc, ext, affected);
     }
 
     function hasValidPatientCreateMeta(inc) {
@@ -477,83 +485,6 @@ service cloud.firestore {
         && (!('updatedByUid' in affected) || ('updatedByUid' in inc && inc.updatedByUid == request.auth.uid))
         && (!('clinicNotes' in affected) || isValidClinicNotesAppend(inc.clinicNotes, ext.clinicNotes))
         && hasValidPatientConsentUpdate(inc, ext, affected);
-    }
-
-    function canUpdatePatient(inc, ext, clinicId, patientId) {
-      let affected = inc.diff(ext).affectedKeys();
-      let validBaseUpdate = isValidId(clinicId)
-        && isValidId(patientId)
-        && isClinicMember(clinicId)
-        && isValidPatient(inc, clinicId, patientId)
-        && inc.id == ext.id
-        && inc.clinicId == ext.clinicId
-        && inc.createdByUid == ext.createdByUid
-        && inc.createdAt == ext.createdAt
-        && inc.updatedAt == request.time
-        && (!('updatedByUid' in ext) || 'updatedByUid' in inc)
-        && (!affected.hasAny(['updatedByUid']) || ('updatedByUid' in inc && inc.updatedByUid == request.auth.uid))
-        && (!affected.hasAny(['clinicNotes']) || isValidClinicNotesAppend(inc.clinicNotes, ext.clinicNotes))
-        && hasValidPatientConsentUpdate(inc, ext, affected);
-
-      return validBaseUpdate && (
-        affected.hasOnly([
-          'name', 'age', 'phone', 'email', 'careCategory', 'assignedDoctorId',
-          'assignedDoctorName', 'lastAppointment', 'nextFollowUp', 'status',
-          'preferredChannel', 'reminderOptIn', 'reminderConsentAt',
-          'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid',
-          'updatedAt', 'updatedByUid'
-        ])
-        ||
-        affected.hasOnly([
-          'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource',
-          'reminderOptOutAt', 'reminderConsentByUid', 'updatedAt', 'updatedByUid'
-        ])
-        ||
-        affected.hasOnly([
-          'lastAppointment', 'nextFollowUp', 'status', 'clinicNotes', 'updatedAt', 'updatedByUid'
-        ])
-        ||
-        affected.hasOnly(['clinicNotes', 'updatedAt', 'updatedByUid'])
-        ||
-        (
-          isClinicOwnerOrClinician(clinicId)
-          && affected.hasOnly([
-            'recordStatus', 'archivedAt', 'archivedByUid', 'updatedAt', 'updatedByUid'
-          ])
-          && 'recordStatus' in inc
-          && (
-            (
-              inc.recordStatus == 'archived'
-              && existingPatientRecordStatus(ext) == 'active'
-              && 'archivedAt' in inc && inc.archivedAt == request.time
-              && 'archivedByUid' in inc && inc.archivedByUid == request.auth.uid
-            )
-            ||
-            (
-              inc.recordStatus == 'active'
-              && existingPatientRecordStatus(ext) == 'archived'
-              && (!('archivedAt' in inc) || inc.archivedAt == null)
-              && (!('archivedByUid' in inc) || inc.archivedByUid == null)
-            )
-          )
-        )
-      );
-    }
-
-    function canCreatePatient(inc, clinicId, patientId) {
-      return isValidId(clinicId)
-        && isValidId(patientId)
-        && isClinicMember(clinicId)
-        && (!('recordStatus' in inc) || inc.recordStatus == 'active')
-        && (!('archivedAt' in inc) || inc.archivedAt == null)
-        && (!('archivedByUid' in inc) || inc.archivedByUid == null)
-        && (!('updatedByUid' in inc) || inc.updatedByUid == request.auth.uid)
-        && inc.createdByUid == request.auth.uid
-        && inc.createdAt == request.time
-        && inc.updatedAt == request.time
-        && hasValidPatientConsentCreate(inc)
-        && isValidPatient(inc, clinicId, patientId)
-        && hasValidClinicNotes(inc.clinicNotes);
     }
 
     function isValidAppointment(data, clinicId, appointmentId) {
