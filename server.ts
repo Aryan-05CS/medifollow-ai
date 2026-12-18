@@ -29,6 +29,8 @@ import {
   updateTeamMemberRole,
   validateStaffJoinSession,
 } from './server/staffService.ts';
+import { type ReminderDeliveryAdapter, MockReminderAdapter } from './server/reminderAdapter.ts';
+import { dispatchAppointmentReminder } from './server/reminderDispatcher.ts';
 
 const require = createRequire(import.meta.url);
 const firebaseConfig = require('./firebase-applet-config.json') as {
@@ -49,6 +51,8 @@ const defaultRestClient = new HttpFirestoreRestClient({
   apiKey: firebaseConfig.apiKey,
 });
 
+const defaultReminderAdapter = new MockReminderAdapter();
+
 export interface VerifiedClinicianToken {
   uid: string;
   email_verified?: boolean;
@@ -58,6 +62,7 @@ export interface VerifiedClinicianToken {
 
 export interface PortalAppDependencies {
   restClient?: FirestoreRestClient;
+  reminderAdapter?: ReminderDeliveryAdapter;
   verifyIdToken?: (idToken: string) => Promise<VerifiedClinicianToken>;
   limiters?: {
     clinicActionLimiter?: SlidingWindowRateLimiter;
@@ -992,6 +997,65 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
         idToken: caller.idToken,
       });
       return res.status(201).json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  const reminderAdapter = deps.reminderAdapter ?? defaultReminderAdapter;
+
+  // Authenticated Clinic Route: Dispatch Appointment Reminder
+  app.post('/api/reminders/dispatch', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required before dispatching reminders.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+
+    const allowedKeys = new Set(['clinicId', 'appointmentId', 'leadTime', 'channel']);
+    if (Object.keys(req.body).some((key) => !allowedKeys.has(key))) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in reminder dispatch request.',
+      });
+    }
+
+    try {
+      const { clinicId, appointmentId, leadTime, channel } = req.body;
+      const result = await dispatchAppointmentReminder(restClient, reminderAdapter, {
+        clinicId: String(clinicId ?? ''),
+        appointmentId: String(appointmentId ?? ''),
+        leadTime: leadTime ? (String(leadTime) as any) : undefined,
+        channel: channel ? (String(channel) as any) : undefined,
+        uid: caller.uid,
+        idToken: caller.idToken,
+      });
+      return res.json(result);
     } catch (err) {
       return handlePortalRouteError(res, err);
     }

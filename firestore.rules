@@ -1404,6 +1404,24 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(clinicId) && isValidId(activityId) && isClinicOwner(clinicId) && existing().clinicId == clinicId;
       }
+
+      // Reminder Delivery Logs Subcollection
+      match /reminderDeliveryLogs/{logId} {
+        allow get, list: if isValidId(clinicId) && isValidId(logId) && isClinicMember(clinicId);
+        allow create: if isValidId(clinicId)
+          && isValidId(logId)
+          && isClinicMember(clinicId)
+          && incoming().clinicId == clinicId
+          && incoming().appointmentId is string && incoming().appointmentId.size() >= 1 && incoming().appointmentId.size() <= 128
+          && incoming().patientId is string && incoming().patientId.size() >= 1 && incoming().patientId.size() <= 128
+          && incoming().channel in ['email', 'sms', 'push', 'whatsapp']
+          && incoming().status in ['delivered', 'failed', 'simulated']
+          && incoming().success is bool
+          && incoming().providerReference is string && incoming().providerReference.size() <= 200
+          && incoming().deliveredAt is timestamp
+          && incoming().dispatchedByUid == request.auth.uid;
+        allow update, delete: if false;
+      }
     }
   }
 }
