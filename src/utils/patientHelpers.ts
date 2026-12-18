@@ -1,8 +1,10 @@
 import {
   ActivityItem,
   Appointment,
+  CareCategory,
   ClinicMemberStatus,
   ClinicianNote,
+  FirestoreTimestampLike,
   FollowUpStatus,
   Patient,
   PatientRecordStatus,
@@ -163,7 +165,13 @@ export function buildCreatePatientPayload<TTimestamp>(params: {
   timestampValue: TTimestamp;
 }): Record<string, unknown> {
   const { clinicId, uid, patient, timestampValue } = params;
-  return {
+  const optedIn = patient.reminderOptIn === true;
+  const cleanSource =
+    typeof patient.reminderConsentSource === 'string' && patient.reminderConsentSource.trim()
+      ? clampStr(patient.reminderConsentSource, 120)
+      : null;
+
+  const payload: Record<string, unknown> = {
     id: patient.id,
     clinicId,
     name: clampStr(patient.name, PATIENT_NAME_MAX_LEN),
@@ -181,10 +189,25 @@ export function buildCreatePatientPayload<TTimestamp>(params: {
     preferredChannel: patient.preferredChannel,
     clinicNotes: sanitizeClinicNotes(patient.clinicNotes),
     recordStatus: 'active' as PatientRecordStatus,
+    reminderOptIn: optedIn,
     createdByUid: uid,
     createdAt: timestampValue,
     updatedAt: timestampValue,
   };
+
+  if (optedIn) {
+    payload.reminderConsentAt = timestampValue;
+    payload.reminderConsentSource = cleanSource ?? 'patient-registration';
+    payload.reminderOptOutAt = null;
+    payload.reminderConsentByUid = uid;
+  } else {
+    payload.reminderConsentAt = null;
+    payload.reminderConsentSource = cleanSource;
+    payload.reminderOptOutAt = null;
+    payload.reminderConsentByUid = null;
+  }
+
+  return payload;
 }
 
 export function getPatientRecordStatus(
@@ -197,6 +220,91 @@ export function isPatientArchived(
   patient: Pick<Patient, 'recordStatus'> | null | undefined
 ): boolean {
   return getPatientRecordStatus(patient) === 'archived';
+}
+
+export type PatientRecordFilter = 'active' | 'archived' | 'all';
+
+export function matchesPatientRecordFilter(
+  patient: Pick<Patient, 'recordStatus'> | null | undefined,
+  recordFilter: PatientRecordFilter
+): boolean {
+  if (recordFilter === 'all') return true;
+  return getPatientRecordStatus(patient) === recordFilter;
+}
+
+export function filterPatientsList(
+  patients: Patient[],
+  filters: {
+    searchQuery: string;
+    categoryFilter: CareCategory | 'All';
+    statusFilter: FollowUpStatus | 'All';
+    recordFilter: PatientRecordFilter;
+  }
+): Patient[] {
+  const q = filters.searchQuery.trim().toLowerCase();
+  return patients.filter((p) => {
+    if (!matchesPatientRecordFilter(p, filters.recordFilter)) {
+      return false;
+    }
+    const matchesSearch =
+      !q ||
+      p.name.toLowerCase().includes(q) ||
+      p.id.toLowerCase().includes(q) ||
+      p.assignedDoctorName.toLowerCase().includes(q) ||
+      p.careCategory.toLowerCase().includes(q) ||
+      p.phone.toLowerCase().includes(q) ||
+      p.email.toLowerCase().includes(q);
+    const matchesCategory =
+      filters.categoryFilter === 'All' || p.careCategory === filters.categoryFilter;
+    const matchesStatus =
+      filters.statusFilter === 'All' || p.status === filters.statusFilter;
+    return matchesSearch && matchesCategory && matchesStatus;
+  });
+}
+
+export function formatPatientArchiveTimestamp(
+  value?: FirestoreTimestampLike | null
+): string | null {
+  if (!value) return null;
+
+  let date: Date | null = null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return trimmed;
+    }
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) {
+      return trimmed;
+    }
+    date = parsed;
+  } else if (typeof value === 'object') {
+    if (typeof value.toDate === 'function') {
+      date = value.toDate();
+    } else if (typeof value.seconds === 'number') {
+      date = new Date(value.seconds * 1000);
+    }
+  }
+
+  if (!date || Number.isNaN(date.getTime())) return null;
+  const iso = date.toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+export function resolvePatientArchiveActorLabel(
+  archivedByUid?: string | null,
+  memberDirectory?: Record<string, { displayName?: string; email?: string }>,
+  currentUid?: string | null
+): string | null {
+  if (!archivedByUid || !archivedByUid.trim()) return null;
+  const uid = archivedByUid.trim();
+  const member = memberDirectory?.[uid];
+  const baseLabel =
+    (member?.displayName && member.displayName.trim()) ||
+    (member?.email && member.email.trim()) ||
+    uid;
+  return currentUid && uid === currentUid ? `${baseLabel} (You)` : baseLabel;
 }
 
 export function canArchiveOrRestorePatient(params: {
@@ -271,8 +379,9 @@ export function computePatientSyncAfterAppointmentChange(params: {
   patients: Patient[];
   nextAppointments: Appointment[];
   fallbackNextFollowUp?: string | null;
+  todayIso?: string;
 }): { nextFollowUp: string | null; status: FollowUpStatus } {
-  const { patientId, patients, nextAppointments, fallbackNextFollowUp } = params;
+  const { patientId, patients, nextAppointments, fallbackNextFollowUp, todayIso } = params;
   const patient = patients.find((p) => p.id === patientId);
   const patientApts = nextAppointments.filter((a) => a.patientId === patientId);
   const scheduled = patientApts
@@ -286,24 +395,49 @@ export function computePatientSyncAfterAppointmentChange(params: {
     patient?.status === 'Contact Requested' ||
     patient?.status === 'Awaiting Clinic Review';
 
+  const upcomingScheduled = todayIso
+    ? scheduled.filter((a) => a.date >= todayIso)
+    : scheduled;
+  const pastDueScheduled = todayIso
+    ? scheduled.filter((a) => a.date < todayIso)
+    : [];
+
   if (overdue.length > 0) {
     return {
-      nextFollowUp: scheduled[0]?.date ?? overdue[0].date,
+      nextFollowUp: upcomingScheduled[0]?.date ?? scheduled[0]?.date ?? overdue[0].date,
       status: preserveSpecial ? patient.status : 'Overdue',
     };
   }
 
-  if (scheduled.length > 0) {
+  if (upcomingScheduled.length > 0) {
     return {
-      nextFollowUp: scheduled[0].date,
+      nextFollowUp: upcomingScheduled[0].date,
       status: preserveSpecial ? patient.status : 'Upcoming',
     };
   }
 
+  if (pastDueScheduled.length > 0) {
+    return {
+      nextFollowUp: pastDueScheduled[0].date,
+      status: preserveSpecial ? patient.status : 'Overdue',
+    };
+  }
+
   const hasCompleted = patientApts.some((a) => a.status === 'Completed');
+  const hasMissed = patientApts.some((a) => a.status === 'Missed');
+  const nextStatus: FollowUpStatus = preserveSpecial
+    ? patient.status
+    : hasCompleted
+    ? 'Completed'
+    : hasMissed
+    ? 'Overdue'
+    : patient?.status === 'Upcoming'
+    ? 'Completed'
+    : patient?.status ?? 'Completed';
+
   return {
     nextFollowUp: fallbackNextFollowUp !== undefined ? fallbackNextFollowUp : null,
-    status: hasCompleted ? 'Completed' : patient?.status ?? 'Completed',
+    status: nextStatus,
   };
 }
 

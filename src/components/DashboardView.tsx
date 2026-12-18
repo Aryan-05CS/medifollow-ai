@@ -2,30 +2,44 @@ import React from 'react';
 import {
   ArrowRight,
   CalendarCheck2,
+  CheckCircle2,
   ClipboardList,
   Clock,
   PhoneCall,
   Plus,
   Users,
+  XCircle,
 } from 'lucide-react';
 import {
   ActivityItem,
   Appointment,
   CheckInSubmission,
-  FollowUpStatus,
   ModuleId,
   Patient,
 } from '../types';
 import { TODAY_ISO } from '../data/mockData';
+import { getClinicTodayIso } from '../utils/reminderPreferences';
 import { FollowUpOverviewChart } from './ClinicCharts';
 import { StatusIndicator } from './StatusIndicator';
+import type { TrackingFilter } from './FollowUpTrackingView';
+import {
+  getRecentlyCompletedAppointments,
+  hasAppointmentScheduledDatePassed,
+  hasPatientFollowUpDatePassed,
+  isAppointmentDueToday,
+  isAppointmentMissed,
+  isAppointmentOverdue,
+  isAppointmentUpcoming,
+} from '../utils/followUpTracking';
 
 interface DashboardViewProps {
   patients: Patient[];
   appointments: Appointment[];
   checkIns: CheckInSubmission[];
   activities: ActivityItem[];
-  onNavigate: (module: ModuleId, filter?: FollowUpStatus | 'All') => void;
+  clinicTimezone?: string;
+  todayIso?: string;
+  onNavigate: (module: ModuleId, filter?: TrackingFilter) => void;
   onSelectPatient: (patientId: string) => void;
   onOpenAddPatient: () => void;
   onMarkCheckInReviewed: (checkInId: string) => void;
@@ -37,19 +51,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   appointments,
   checkIns,
   activities,
+  clinicTimezone,
+  todayIso,
   onNavigate,
   onSelectPatient,
   onOpenAddPatient,
   onMarkCheckInReviewed,
   onResolveContactRequest,
 }) => {
+  const activeTodayIso =
+    todayIso ?? (clinicTimezone ? getClinicTodayIso(clinicTimezone) : TODAY_ISO);
   const totalPatients = patients.length;
-  const followUpsToday = appointments.filter(
-    (a) => a.date === TODAY_ISO && a.status === 'Scheduled'
+  const followUpsToday = appointments.filter((a) => isAppointmentDueToday(a, activeTodayIso));
+  const upcomingAppointments = appointments.filter((a) =>
+    isAppointmentUpcoming(a, activeTodayIso)
   );
-  const upcomingAppointments = appointments.filter((a) => a.status === 'Scheduled');
-  const overdueFollowUps = appointments.filter((a) => a.status === 'Overdue');
+  const overdueFollowUps = appointments.filter((a) =>
+    isAppointmentOverdue(a, activeTodayIso)
+  );
+  const overdueAppointmentPatientIds = new Set(
+    overdueFollowUps.map((a) => a.patientId)
+  );
+  const overduePatientDateOnly = patients.filter(
+    (p) =>
+      !overdueAppointmentPatientIds.has(p.id) &&
+      hasPatientFollowUpDatePassed(p, activeTodayIso)
+  );
+  const totalOverdueCount = overdueFollowUps.length + overduePatientDateOnly.length;
+  const missedAppointments = appointments.filter((a) => isAppointmentMissed(a));
   const completedCount = appointments.filter((a) => a.status === 'Completed').length;
+  const recentlyCompleted = getRecentlyCompletedAppointments(appointments, 4);
   const awaitingReviewCheckIns = checkIns.filter(
     (c) => c.reviewStatus === 'Awaiting Clinic Review'
   );
@@ -65,51 +96,67 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       onClick: () => onNavigate('patients', 'All'),
     },
     {
-      label: 'Follow-Ups Scheduled Today',
+      label: 'Due Today',
       value: followUpsToday.length,
-      detail: TODAY_ISO,
+      detail: clinicTimezone ? `${activeTodayIso} (${clinicTimezone})` : activeTodayIso,
       icon: CalendarCheck2,
       accent: 'text-teal-700',
-      onClick: () => onNavigate('scheduler'),
+      onClick: () => onNavigate('tracking', 'Due Today'),
     },
     {
-      label: 'Upcoming Appointments',
+      label: 'Upcoming Follow-Ups',
       value: upcomingAppointments.length,
-      detail: 'Scheduled queue',
+      detail: 'Future scheduled visits',
       icon: Clock,
       accent: 'text-teal-700',
       onClick: () => onNavigate('tracking', 'Upcoming'),
     },
     {
       label: 'Overdue Follow-Ups',
-      value: overdueFollowUps.length,
-      detail: 'Require rescheduling',
+      value: totalOverdueCount,
+      detail: 'Date passed / marked overdue',
       icon: Clock,
       accent: 'text-rose-700',
       onClick: () => onNavigate('tracking', 'Overdue'),
     },
     {
+      label: 'Missed Appointments',
+      value: missedAppointments.length,
+      detail: 'Marked missed by staff',
+      icon: XCircle,
+      accent: 'text-slate-700',
+      onClick: () => onNavigate('tracking', 'Missed'),
+    },
+    {
+      label: 'Awaiting Clinic Contact',
+      value: contactRequests.length,
+      detail: 'Callbacks & outreach',
+      icon: PhoneCall,
+      accent: 'text-amber-700',
+      onClick: () => onNavigate('tracking', 'Contact Requested'),
+    },
+    {
       label: 'Check-Ins Awaiting Review',
       value: awaitingReviewCheckIns.length,
-      detail: 'Staff triage queue',
+      detail: 'Staff review queue',
       icon: ClipboardList,
       accent: 'text-sky-800',
       onClick: () => onNavigate('tracking', 'Awaiting Clinic Review'),
     },
     {
-      label: 'Patient Contact Requests',
-      value: contactRequests.length,
-      detail: 'Callbacks & messages',
-      icon: PhoneCall,
-      accent: 'text-amber-700',
-      onClick: () => onNavigate('tracking', 'Contact Requested'),
+      label: 'Recently Completed',
+      value: completedCount,
+      detail: 'Completed follow-ups',
+      icon: CheckCircle2,
+      accent: 'text-emerald-700',
+      onClick: () => onNavigate('tracking', 'Completed'),
     },
   ];
 
   return (
     <div className="space-y-6">
       {/* KPI Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {kpis.map((kpi) => {
           const Icon = kpi.icon;
           return (
@@ -140,7 +187,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <FollowUpOverviewChart
             totalUpcoming={upcomingAppointments.length}
             totalCompleted={completedCount}
-            totalOverdue={overdueFollowUps.length}
+            totalOverdue={totalOverdueCount}
           />
         </div>
 
@@ -152,7 +199,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 Today&apos;s Follow-Up Schedule
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                {TODAY_ISO} · {followUpsToday.length} scheduled
+                {activeTodayIso}
+                {clinicTimezone ? ` (${clinicTimezone})` : ''} · {followUpsToday.length} scheduled
               </p>
             </div>
             <button
@@ -326,7 +374,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <StatusIndicator status="Overdue" />
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    Missed {apt.date} ({apt.type}) · {apt.doctorName}
+                    {hasAppointmentScheduledDatePassed(apt, activeTodayIso)
+                      ? `Scheduled date passed (${apt.date})`
+                      : `Overdue since ${apt.date}`}{' '}
+                    ({apt.type}) · {apt.doctorName}
                   </p>
                 </div>
                 <button
@@ -339,14 +390,115 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             ))}
 
+            {overduePatientDateOnly.map((patient) => (
+              <div
+                key={`overdue-pat-${patient.id}`}
+                className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPatient(patient.id)}
+                      className="text-sm font-semibold text-slate-900 hover:text-teal-700"
+                    >
+                      {patient.name}
+                    </button>
+                    <StatusIndicator status="Overdue" />
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    Follow-up date passed ({patient.nextFollowUp}) · {patient.assignedDoctorName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('scheduler')}
+                  className="px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Reschedule
+                </button>
+              </div>
+            ))}
+
+            {missedAppointments.map((apt) => (
+              <div
+                key={`missed-${apt.id}`}
+                className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPatient(apt.patientId)}
+                      className="text-sm font-semibold text-slate-900 hover:text-teal-700"
+                    >
+                      {apt.patientName}
+                    </button>
+                    <StatusIndicator status="Missed" />
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    Marked missed {apt.date} ({apt.type}) · {apt.doctorName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('scheduler')}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Reschedule
+                </button>
+              </div>
+            ))}
+
             {contactRequests.length === 0 &&
               awaitingReviewCheckIns.length === 0 &&
-              overdueFollowUps.length === 0 && (
+              overdueFollowUps.length === 0 &&
+              overduePatientDateOnly.length === 0 &&
+              missedAppointments.length === 0 && (
                 <div className="p-6 text-center text-sm text-slate-500">
-                  All urgent follow-ups and check-ins are up to date.
+                  All follow-up coordination queues are up to date.
                 </div>
               )}
           </div>
+
+          {recentlyCompleted.length > 0 && (
+            <div className="border-t border-slate-200 bg-slate-50/60 px-5 py-3.5">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-xs font-semibold text-slate-700">
+                  Recently Completed Follow-Ups
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('tracking', 'Completed')}
+                  className="text-xs font-medium text-teal-700 hover:text-teal-900"
+                >
+                  View Completed
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {recentlyCompleted.map((apt) => (
+                  <button
+                    key={`completed-${apt.id}`}
+                    type="button"
+                    onClick={() => onSelectPatient(apt.patientId)}
+                    className="text-left bg-white border border-slate-200 rounded-lg px-3 py-2 hover:border-teal-600/40 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900 truncate">
+                        {apt.patientName}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-emerald-700 shrink-0">
+                        {apt.date}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                      {apt.type} · {apt.doctorName}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Recent Activity Feed */}

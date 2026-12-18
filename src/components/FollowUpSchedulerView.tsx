@@ -1,19 +1,29 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, CalendarPlus, CheckCircle2, Clock, Pencil, Trash2 } from 'lucide-react';
+import { Bell, CalendarPlus, CheckCircle2, Clock, AlertCircle, RefreshCw, XCircle, Pencil, Trash2 } from 'lucide-react';
 import {
   Appointment,
   FollowUpType,
   Patient,
+  ReminderLeadTime,
   ReminderStatus,
   RepeatFrequency,
 } from '../types';
 import { TODAY_ISO } from '../data/mockData';
+import {
+  addDaysToIsoDate,
+  formatReminderLeadTimesSummary,
+  getClinicTodayIso,
+  resolveClinicTimezone,
+} from '../utils/reminderPreferences';
 import { StatusIndicator } from './StatusIndicator';
 
 interface FollowUpSchedulerViewProps {
   patients: Patient[];
   appointments: Appointment[];
   preselectedPatientId?: string | null;
+  clinicTimezone?: string;
+  todayIso?: string;
+  reminderLeadTimes?: ReminderLeadTime[];
   onCreateAppointment: (input: {
     patientId: string;
     date: string;
@@ -30,10 +40,15 @@ interface FollowUpSchedulerViewProps {
   onSelectPatient: (patientId: string) => void;
 }
 
+type AppointmentFilterTab = 'all' | 'Scheduled' | 'Completed' | 'Overdue' | 'Cancelled' | 'Missed' | 'Rescheduled';
+
 export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
   patients,
   appointments,
   preselectedPatientId,
+  clinicTimezone,
+  todayIso,
+  reminderLeadTimes,
   onCreateAppointment,
   onUpdateReminder,
   onCompleteAppointment,
@@ -41,10 +56,13 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
   onDeleteAppointment,
   onSelectPatient,
 }) => {
+  const resolvedTz = resolveClinicTimezone(clinicTimezone);
+  const activeTodayIso =
+    todayIso ?? (clinicTimezone ? getClinicTodayIso(resolvedTz) : TODAY_ISO);
   const [patientId, setPatientId] = useState(
     preselectedPatientId || patients[0]?.id || ''
   );
-  const [date, setDate] = useState('2026-12-21');
+  const [date, setDate] = useState(() => addDaysToIsoDate(activeTodayIso, 6));
   const [time, setTime] = useState('10:30 AM');
   const [type, setType] = useState<FollowUpType>('Routine Follow-Up');
   const [repeatFrequency, setRepeatFrequency] = useState<RepeatFrequency>('Monthly');
@@ -52,7 +70,7 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
   const [notes, setNotes] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [activeTab, setActiveTab] = useState<'upcoming' | 'overdue' | 'completed'>('upcoming');
+  const [activeTab, setActiveTab] = useState<AppointmentFilterTab>('all');
 
   useEffect(() => {
     if (preselectedPatientId && patients.some((p) => p.id === preselectedPatientId)) {
@@ -62,22 +80,28 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
     }
   }, [preselectedPatientId, patients, patientId]);
 
-  const upcomingList = appointments
-    .filter((a) => a.status === 'Scheduled')
-    .sort((a, b) => a.date.localeCompare(b.date));
-  const overdueList = appointments
-    .filter((a) => a.status === 'Overdue')
-    .sort((a, b) => a.date.localeCompare(b.date));
-  const completedList = appointments
-    .filter((a) => a.status === 'Completed' || a.status === 'Cancelled')
-    .sort((a, b) => b.date.localeCompare(a.date));
+  const allList = [...appointments].sort((a, b) => b.date.localeCompare(a.date));
+  const scheduledList = appointments.filter((a) => a.status === 'Scheduled');
+  const completedList = appointments.filter((a) => a.status === 'Completed');
+  const overdueList = appointments.filter((a) => a.status === 'Overdue');
+  const cancelledList = appointments.filter((a) => a.status === 'Cancelled');
+  const missedList = appointments.filter((a) => a.status === 'Missed');
+  const rescheduledList = appointments.filter((a) => a.status === 'Rescheduled');
 
   const visibleList =
-    activeTab === 'upcoming'
-      ? upcomingList
-      : activeTab === 'overdue'
+    activeTab === 'all'
+      ? allList
+      : activeTab === 'Scheduled'
+      ? scheduledList
+      : activeTab === 'Completed'
+      ? completedList
+      : activeTab === 'Overdue'
       ? overdueList
-      : completedList;
+      : activeTab === 'Cancelled'
+      ? cancelledList
+      : activeTab === 'Missed'
+      ? missedList
+      : rescheduledList;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,14 +131,14 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
       `Follow-up scheduled for ${pName} on ${date} at ${time}. Patient next follow-up date updated.`
     );
     setNotes('');
-    setActiveTab(date < TODAY_ISO ? 'overdue' : 'upcoming');
+    setActiveTab('Scheduled');
     setTimeout(() => setSuccessMsg(''), 4500);
   };
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
       {/* Create Appointment Form */}
-      <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center gap-2">
           <CalendarPlus className="w-4 h-4 text-teal-700" aria-hidden="true" />
           <div>
@@ -122,7 +146,7 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
               Schedule Follow-Up Appointment
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Updates patient next follow-up date, tracking, and dashboard metrics
+              Clinic timezone: {resolvedTz} · Lead times: {formatReminderLeadTimesSummary(reminderLeadTimes)}
             </p>
           </div>
         </div>
@@ -240,7 +264,7 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Reminder Status
+                Reminder Workflow Status
               </label>
               <select
                 value={reminderStatus}
@@ -252,6 +276,9 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                 <option value="Pending">Pending</option>
                 <option value="Not Configured">Not Configured</option>
               </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Workflow label only; automated delivery is configured separately.
+              </p>
             </div>
           </div>
 
@@ -279,58 +306,52 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
         </form>
       </div>
 
-      {/* Appointments Queue */}
-      <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Follow-Up Appointment Queue
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Manage reminders, edit slots, or remove sample appointments
-            </p>
+      {/* Appointments Queue with 7 Status Filters */}
+      <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+        <div className="px-5 py-4 border-b border-slate-200 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Follow-Up Appointment Queue
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Filter by lifecycle status, manage reminders, or modify appointments
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setActiveTab('upcoming')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap tabular-nums ${
-                activeTab === 'upcoming'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Upcoming ({upcomingList.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('overdue')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap tabular-nums ${
-                activeTab === 'overdue'
-                  ? 'bg-white text-rose-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Overdue ({overdueList.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('completed')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap tabular-nums ${
-                activeTab === 'completed'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Completed ({completedList.length})
-            </button>
+          {/* Filter Tabs for All 7 Statuses */}
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            {(
+              [
+                { key: 'all', label: `All (${allList.length})` },
+                { key: 'Scheduled', label: `Scheduled (${scheduledList.length})` },
+                { key: 'Completed', label: `Completed (${completedList.length})` },
+                { key: 'Overdue', label: `Overdue (${overdueList.length})` },
+                { key: 'Cancelled', label: `Cancelled (${cancelledList.length})` },
+                { key: 'Missed', label: `Missed (${missedList.length})` },
+                { key: 'Rescheduled', label: `Rescheduled (${rescheduledList.length})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap tabular-nums ${
+                  activeTab === tab.key
+                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
         </div>
 
         {visibleList.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
-            No appointments in this queue.
+            No appointments found for filter "{activeTab}".
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
@@ -380,17 +401,19 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onUpdateReminder(apt.id, 'Sent')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+                      title="Send Reminder"
                     >
                       <Bell className="w-3.5 h-3.5" />
-                      <span>Send Reminder</span>
+                      <span>Reminder</span>
                     </button>
                   )}
                   {apt.status !== 'Completed' && apt.status !== 'Cancelled' && (
                     <button
                       type="button"
                       onClick={() => onCompleteAppointment(apt.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap"
+                      title="Complete Appointment"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>Complete</span>
@@ -400,7 +423,7 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                     type="button"
                     onClick={() => onEditAppointment(apt)}
                     className="p-1.5 text-slate-500 hover:text-navy-900 hover:bg-slate-100 rounded-md transition-colors"
-                    title="Edit Appointment"
+                    title="Edit or Reschedule Appointment"
                     aria-label={`Edit appointment for ${apt.patientName}`}
                   >
                     <Pencil className="w-4 h-4" />

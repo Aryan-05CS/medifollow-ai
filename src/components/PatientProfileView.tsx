@@ -1,28 +1,63 @@
 import React, { useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
+  Bell,
+  BellOff,
   CalendarPlus,
   CheckCircle2,
   ClipboardCheck,
   FileText,
+  Loader2,
   Mail,
   Pencil,
   Phone,
   Plus,
   Trash2,
+  XCircle,
 } from 'lucide-react';
-import { Appointment, CheckInSubmission, Patient } from '../types';
+import { ActivityItem, Appointment, CheckInSubmission, Patient } from '../types';
+import { TODAY_ISO } from '../data/mockData';
+import {
+  formatPatientArchiveTimestamp,
+  isPatientArchived,
+  resolvePatientArchiveActorLabel,
+} from '../utils/patientHelpers';
+import {
+  hasAppointmentScheduledDatePassed,
+  isAppointmentDueToday,
+} from '../utils/followUpTracking';
+import {
+  getClinicTodayIso,
+  isPatientEligibleForExternalReminders,
+  isPatientReminderOptedIn,
+} from '../utils/reminderPreferences';
 import { StatusIndicator } from './StatusIndicator';
 
-interface PatientProfileViewProps {
+export interface PatientProfileViewProps {
   patient: Patient;
   allPatients: Patient[];
   appointments: Appointment[];
   checkIns: CheckInSubmission[];
+  activities?: ActivityItem[];
+  clinicTimezone?: string;
+  todayIso?: string;
+  canManageLifecycle?: boolean;
+  isLifecycleBusy?: boolean;
+  isReminderConsentBusy?: boolean;
+  currentUid?: string | null;
+  memberDirectory?: Record<string, { displayName?: string; email?: string }>;
   onBackToList: () => void;
   onSelectPatient: (patientId: string) => void;
   onEditPatient: (patient: Patient) => void;
-  onDeletePatient: (patient: Patient) => void;
+  onUpdatePatientReminderConsent?: (
+    patient: Patient,
+    optIn: boolean,
+    source?: string
+  ) => void | Promise<void>;
+  onRequestArchivePatient?: (patient: Patient) => void;
+  onRequestRestorePatient?: (patient: Patient) => void;
   onAddNote: (
     patientId: string,
     category: 'Coordination' | 'Scheduling' | 'Administrative',
@@ -30,6 +65,7 @@ interface PatientProfileViewProps {
   ) => void;
   onScheduleForPatient: (patientId: string) => void;
   onCompleteAppointment: (appointmentId: string) => void;
+  onMarkAppointmentMissed?: (appointmentId: string) => void;
   onEditAppointment: (appointment: Appointment) => void;
   onDeleteAppointment: (appointment: Appointment) => void;
   onMarkCheckInReviewed: (checkInId: string) => void;
@@ -40,22 +76,59 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
   allPatients,
   appointments,
   checkIns,
+  activities = [],
+  clinicTimezone,
+  todayIso,
+  canManageLifecycle = false,
+  isLifecycleBusy = false,
+  isReminderConsentBusy = false,
+  currentUid = null,
+  memberDirectory,
   onBackToList,
   onSelectPatient,
   onEditPatient,
-  onDeletePatient,
+  onUpdatePatientReminderConsent,
+  onRequestArchivePatient,
+  onRequestRestorePatient,
   onAddNote,
   onScheduleForPatient,
   onCompleteAppointment,
+  onMarkAppointmentMissed,
   onEditAppointment,
   onDeleteAppointment,
   onMarkCheckInReviewed,
 }) => {
+  const activeTodayIso =
+    todayIso ?? (clinicTimezone ? getClinicTodayIso(clinicTimezone) : TODAY_ISO);
   const [noteText, setNoteText] = useState('');
   const [noteError, setNoteError] = useState('');
   const [noteCategory, setNoteCategory] = useState<
     'Coordination' | 'Scheduling' | 'Administrative'
   >('Coordination');
+  const [historyFilter, setHistoryFilter] = useState<
+    'All' | 'Previous' | 'Completed' | 'Missed' | 'Cancelled' | 'Rescheduled'
+  >('All');
+
+  const archived = isPatientArchived(patient);
+  const optedIn = isPatientReminderOptedIn(patient);
+  const eligibleForReminders = isPatientEligibleForExternalReminders(patient);
+  const consentDate = formatPatientArchiveTimestamp(patient.reminderConsentAt);
+  const optOutDate = formatPatientArchiveTimestamp(patient.reminderOptOutAt);
+  const consentActor = resolvePatientArchiveActorLabel(
+    patient.reminderConsentByUid,
+    memberDirectory,
+    currentUid
+  );
+  const archiveDate = archived
+    ? formatPatientArchiveTimestamp(patient.archivedAt)
+    : null;
+  const archiveActor = archived
+    ? resolvePatientArchiveActorLabel(
+        patient.archivedByUid,
+        memberDirectory,
+        currentUid
+      )
+    : null;
 
   const patientAppointments = appointments
     .filter((a) => a.patientId === patient.id)
@@ -65,20 +138,66 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
     (a) => a.status === 'Scheduled' || a.status === 'Overdue'
   );
   const pastAppointments = patientAppointments.filter(
-    (a) => a.status === 'Completed' || a.status === 'Cancelled'
+    (a) =>
+      a.status === 'Completed' ||
+      a.status === 'Cancelled' ||
+      a.status === 'Missed' ||
+      a.status === 'Rescheduled'
+  );
+  const previousAppointments = patientAppointments.filter(
+    (a) =>
+      a.date < activeTodayIso ||
+      a.status === 'Completed' ||
+      a.status === 'Cancelled' ||
+      a.status === 'Missed' ||
+      a.status === 'Rescheduled'
   );
 
+  const filteredHistoryAppointments =
+    historyFilter === 'All'
+      ? pastAppointments
+      : historyFilter === 'Previous'
+      ? previousAppointments
+      : pastAppointments.filter((a) => a.status === historyFilter);
+
   const patientCheckIns = checkIns.filter((c) => c.patientId === patient.id);
+  const patientActivities = activities.filter((act) => act.patientId === patient.id);
+
+  const resolveAppointmentActor = (uid?: string | null) =>
+    resolvePatientArchiveActorLabel(uid, memberDirectory, currentUid);
 
   // Build unified chronological follow-up timeline
   const timelineEvents = [
-    ...patientAppointments.map((a) => ({
-      id: `tl-${a.id}`,
-      date: a.date,
-      title: `${a.type} (${a.status})`,
-      detail: `${a.time} · ${a.doctorName} · Repeat: ${a.repeatFrequency}`,
-      kind: 'Appointment',
-    })),
+    ...patientAppointments.map((a) => {
+      const completedActor = resolveAppointmentActor(a.completedByUid);
+      const cancelledActor = resolveAppointmentActor(a.cancelledByUid);
+      const updatedActor = resolveAppointmentActor(a.updatedByUid);
+      const actorPart =
+        a.status === 'Completed' && completedActor
+          ? ` · Completed by ${completedActor}`
+          : a.status === 'Cancelled' && cancelledActor
+          ? ` · Cancelled by ${cancelledActor}`
+          : updatedActor
+          ? ` · Updated by ${updatedActor}`
+          : '';
+      return {
+        id: `tl-${a.id}`,
+        date: a.date,
+        title: `${a.type} (${a.status})`,
+        detail: `${a.time} · ${a.doctorName} · Repeat: ${a.repeatFrequency}${actorPart}`,
+        kind: 'Appointment',
+      };
+    }),
+    ...patientActivities.map((act) => {
+      const actActor = resolveAppointmentActor(act.createdByUid);
+      return {
+        id: `tl-act-${act.id}`,
+        date: act.timestamp.split(' ')[0] || act.timestamp,
+        title: act.title,
+        detail: actActor ? `${act.detail} (Actor: ${actActor})` : act.detail,
+        kind: 'Follow-Up Log',
+      };
+    }),
     ...patientCheckIns.map((c) => ({
       id: `tl-${c.id}`,
       date: c.submittedAt.split(' ')[0],
@@ -114,7 +233,7 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
           <button
             type="button"
             onClick={onBackToList}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>All Patients</span>
@@ -129,6 +248,7 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
             {allPatients.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.id} — {p.name}
+                {isPatientArchived(p) ? ' (Archived)' : ''}
               </option>
             ))}
           </select>
@@ -138,23 +258,48 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
           <button
             type="button"
             onClick={() => onEditPatient(patient)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
           >
             <Pencil className="w-3.5 h-3.5" />
             <span>Edit Patient</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onDeletePatient(patient)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 transition-colors whitespace-nowrap"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Delete</span>
-          </button>
+
+          {canManageLifecycle && !archived && onRequestArchivePatient && (
+            <button
+              type="button"
+              disabled={isLifecycleBusy}
+              onClick={() => onRequestArchivePatient(patient)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              {isLifecycleBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Archive className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>{isLifecycleBusy ? 'Archiving...' : 'Archive Patient'}</span>
+            </button>
+          )}
+
+          {canManageLifecycle && archived && onRequestRestorePatient && (
+            <button
+              type="button"
+              disabled={isLifecycleBusy}
+              onClick={() => onRequestRestorePatient(patient)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              {isLifecycleBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <ArchiveRestore className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>{isLifecycleBusy ? 'Restoring...' : 'Restore Patient'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onScheduleForPatient(patient.id)}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-navy-900 rounded-lg hover:bg-navy-800 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-navy-900 rounded-lg hover:bg-navy-800 transition-colors whitespace-nowrap shrink-0"
           >
             <CalendarPlus className="w-4 h-4" />
             <span>Schedule Follow-Up</span>
@@ -163,7 +308,7 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
       </div>
 
       {/* Basic Patient Summary Header Card */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6">
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 pb-5 border-b border-slate-100">
           <div>
             <div className="flex flex-wrap items-center gap-3">
@@ -177,7 +322,17 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
               <span aria-hidden="true">·</span>
               <span>{patient.careCategory}</span>
               <span aria-hidden="true">·</span>
-              <span>Sample Record</span>
+              {archived ? (
+                <span className="inline-flex items-center gap-1 font-medium text-amber-800">
+                  <Archive className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
+                  <span>Record Status: Archived</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                  <span>Record Status: Active</span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -193,7 +348,26 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-5">
+        {archived && (
+          <div className="bg-amber-50/70 border border-amber-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <div className="flex items-center gap-2">
+              <Archive className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+              <span>
+                This patient record is archived. Historical appointments, check-ins, and
+                coordination notes remain preserved.
+              </span>
+            </div>
+            {(archiveDate || archiveActor) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-amber-900 font-mono tabular-nums">
+                {archiveDate && <span>Archived: {archiveDate}</span>}
+                {archiveDate && archiveActor && <span aria-hidden="true">·</span>}
+                {archiveActor && <span className="font-sans">By: {archiveActor}</span>}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <div>
             <div className="text-xs text-slate-500">Assigned Doctor</div>
             <div className="text-sm font-semibold text-slate-900 mt-0.5">
@@ -219,6 +393,84 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* External Reminder Consent Status & Opt-In/Opt-Out Controls */}
+        <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              {optedIn ? (
+                <Bell className="w-4 h-4 text-teal-700 shrink-0" aria-hidden="true" />
+              ) : (
+                <BellOff className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+              )}
+              <span className="text-xs font-semibold text-slate-900">
+                External Reminder Consent:
+              </span>
+              <span
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                  archived
+                    ? 'bg-amber-100 text-amber-800'
+                    : eligibleForReminders
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {archived
+                  ? 'Ineligible (Archived)'
+                  : optedIn
+                  ? 'Opted In'
+                  : 'Not Opted In'}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600">
+              {archived
+                ? 'Archived patients are excluded from external reminders.'
+                : optedIn
+                ? 'Patient explicitly opted in for future external appointment reminders.'
+                : 'Consent is required before future external reminders can be sent (never inferred from Preferred Outreach).'}
+            </p>
+            {(consentDate || optOutDate || patient.reminderConsentSource || consentActor) && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 font-mono tabular-nums">
+                {optedIn && consentDate && <span>Opted in: {consentDate}</span>}
+                {!optedIn && optOutDate && <span>Opted out: {optOutDate}</span>}
+                {patient.reminderConsentSource && (
+                  <span className="font-sans">Source: {patient.reminderConsentSource}</span>
+                )}
+                {consentActor && <span className="font-sans">By: {consentActor}</span>}
+              </div>
+            )}
+          </div>
+
+          {onUpdatePatientReminderConsent && !archived && (
+            <div className="flex items-center gap-2 shrink-0">
+              {optedIn ? (
+                <button
+                  type="button"
+                  disabled={isReminderConsentBusy}
+                  onClick={() =>
+                    onUpdatePatientReminderConsent(patient, false, 'patient-profile-opt-out')
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  <BellOff className="w-3.5 h-3.5" />
+                  <span>Withdraw Consent (Opt Out)</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isReminderConsentBusy}
+                  onClick={() =>
+                    onUpdatePatientReminderConsent(patient, true, 'patient-profile-opt-in')
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>Record Opt-In Consent</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Main Content Grid */}
@@ -228,7 +480,7 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
           {/* Upcoming Follow-Ups */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">
+              <h3 className="text-sm font-semibold text-slate-900 tabular-nums">
                 Upcoming &amp; Active Follow-Ups ({upcomingAppointments.length})
               </h3>
             </div>
@@ -238,21 +490,40 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {upcomingAppointments.map((apt) => (
-                  <div
-                    key={apt.id}
-                    className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2.5">
-                        <span className="text-sm font-medium text-slate-900">{apt.type}</span>
-                        <StatusIndicator status={apt.status} />
+                {upcomingAppointments.map((apt) => {
+                  const dueToday = isAppointmentDueToday(apt, activeTodayIso);
+                  const datePassed = hasAppointmentScheduledDatePassed(apt, activeTodayIso);
+                  const updatedActor = resolveAppointmentActor(apt.updatedByUid);
+                  return (
+                    <div
+                      key={apt.id}
+                      className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="text-sm font-medium text-slate-900">{apt.type}</span>
+                          <StatusIndicator status={apt.status} />
+                          {dueToday && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded">
+                              DUE TODAY
+                            </span>
+                          )}
+                          {datePassed && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 bg-rose-100 text-rose-800 rounded">
+                              DATE PASSED
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                          {apt.date} · {apt.time} · {apt.doctorName} · {apt.repeatFrequency} · Reminder:{' '}
+                          {apt.reminderStatus}
+                        </div>
+                        {updatedActor && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Updated by {updatedActor}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-                        {apt.date} · {apt.time} · {apt.repeatFrequency} · Reminder:{' '}
-                        {apt.reminderStatus}
-                      </div>
-                    </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -262,6 +533,17 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>Complete</span>
                       </button>
+                      {apt.date <= activeTodayIso && onMarkAppointmentMissed && (
+                        <button
+                          type="button"
+                          onClick={() => onMarkAppointmentMissed(apt.id)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-rose-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-rose-50 transition-colors whitespace-nowrap"
+                          title="Mark appointment as missed"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Mark Missed</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onEditAppointment(apt)}
@@ -282,7 +564,8 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -290,7 +573,7 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
           {/* Check-In History */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200">
-              <h3 className="text-sm font-semibold text-slate-900">
+              <h3 className="text-sm font-semibold text-slate-900 tabular-nums">
                 Patient-Submitted Check-In History ({patientCheckIns.length})
               </h3>
             </div>
@@ -350,51 +633,125 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
 
           {/* Appointment History */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200">
-              <h3 className="text-sm font-semibold text-slate-900">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold text-slate-900 tabular-nums">
                 Completed &amp; Past Appointment History ({pastAppointments.length})
               </h3>
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    { key: 'All', label: `All (${pastAppointments.length})` },
+                    { key: 'Previous', label: `Previous (${previousAppointments.length})` },
+                    {
+                      key: 'Completed',
+                      label: `Completed (${pastAppointments.filter((a) => a.status === 'Completed').length})`,
+                    },
+                    {
+                      key: 'Missed',
+                      label: `Missed (${pastAppointments.filter((a) => a.status === 'Missed').length})`,
+                    },
+                    {
+                      key: 'Cancelled',
+                      label: `Cancelled (${pastAppointments.filter((a) => a.status === 'Cancelled').length})`,
+                    },
+                    {
+                      key: 'Rescheduled',
+                      label: `Rescheduled (${pastAppointments.filter((a) => a.status === 'Rescheduled').length})`,
+                    },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setHistoryFilter(tab.key)}
+                    className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors tabular-nums ${
+                      historyFilter === tab.key
+                        ? 'bg-navy-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            {pastAppointments.length === 0 ? (
+            {filteredHistoryAppointments.length === 0 ? (
               <div className="p-5 text-xs text-slate-500">
-                No completed appointment records in current view.
+                No appointment records in "{historyFilter}" history view.
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {pastAppointments.map((apt) => (
-                  <div
-                    key={apt.id}
-                    className="px-5 py-3 flex items-center justify-between gap-4 text-xs"
-                  >
-                    <div>
-                      <span className="font-medium text-slate-900">{apt.type}</span>
-                      <div className="text-slate-500 mt-0.5 font-mono tabular-nums">
-                        {apt.date} · {apt.time} · {apt.doctorName}
+                {filteredHistoryAppointments.map((apt) => {
+                  const completedActor = resolveAppointmentActor(apt.completedByUid);
+                  const cancelledActor = resolveAppointmentActor(apt.cancelledByUid);
+                  const updatedActor = resolveAppointmentActor(apt.updatedByUid);
+                  const completedTs = formatPatientArchiveTimestamp(apt.completedAt);
+                  const cancelledTs = formatPatientArchiveTimestamp(apt.cancelledAt);
+                  const updatedTs = formatPatientArchiveTimestamp(apt.updatedAt);
+
+                  return (
+                    <div
+                      key={apt.id}
+                      className="px-5 py-3 flex items-center justify-between gap-4 text-xs"
+                    >
+                      <div>
+                        <span className="font-medium text-slate-900">{apt.type}</span>
+                        <div className="text-slate-500 mt-0.5 font-mono tabular-nums">
+                          {apt.date} · {apt.time} · {apt.doctorName}
+                        </div>
+                        {(completedTs || completedActor) && (
+                          <div className="text-[11px] text-emerald-700 mt-0.5">
+                            Completed{completedTs ? ` ${completedTs}` : ''}
+                            {completedActor ? ` · By ${completedActor}` : ''}
+                          </div>
+                        )}
+                        {(cancelledTs || cancelledActor) && (
+                          <div className="text-[11px] text-rose-700 mt-0.5">
+                            Cancelled{cancelledTs ? ` ${cancelledTs}` : ''}
+                            {cancelledActor ? ` · By ${cancelledActor}` : ''}
+                          </div>
+                        )}
+                        {!completedActor && !cancelledActor && (updatedActor || updatedTs) && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Updated{updatedTs ? ` ${updatedTs}` : ''}
+                            {updatedActor ? ` · By ${updatedActor}` : ''}
+                          </div>
+                        )}
+                        {apt.cancellationReason && (
+                          <div className="text-[11px] text-rose-600 mt-0.5">
+                            Reason: {apt.cancellationReason}
+                          </div>
+                        )}
+                        {apt.notes && (
+                          <div className="text-[11px] text-slate-500 mt-0.5 italic">
+                            {apt.notes}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <StatusIndicator status={apt.status} />
+                        <button
+                          type="button"
+                          onClick={() => onEditAppointment(apt)}
+                          className="p-1 text-slate-400 hover:text-navy-900 rounded"
+                          title="Edit Appointment"
+                          aria-label={`Edit appointment on ${apt.date}`}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteAppointment(apt)}
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                          title="Delete Appointment"
+                          aria-label={`Delete appointment on ${apt.date}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <StatusIndicator status={apt.status} />
-                      <button
-                        type="button"
-                        onClick={() => onEditAppointment(apt)}
-                        className="p-1 text-slate-400 hover:text-navy-900 rounded"
-                        title="Edit Appointment"
-                        aria-label={`Edit appointment on ${apt.date}`}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteAppointment(apt)}
-                        className="p-1 text-slate-400 hover:text-rose-600 rounded"
-                        title="Delete Appointment"
-                        aria-label={`Delete appointment on ${apt.date}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -418,10 +775,15 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
 
             {patient.clinicNotes.length >= 25 ? (
               <div className="p-4 border-b border-slate-100 bg-amber-50/70 text-xs text-amber-900 leading-relaxed">
-                This patient has reached the 25 embedded coordination note limit. Historical notes are preserved and will not be overwritten.
+                This patient has reached the 25 embedded coordination note limit. Historical notes
+                are preserved and will not be overwritten.
               </div>
             ) : (
-              <form onSubmit={handleNoteSubmit} noValidate className="p-5 border-b border-slate-100 space-y-3">
+              <form
+                onSubmit={handleNoteSubmit}
+                noValidate
+                className="p-5 border-b border-slate-100 space-y-3"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-medium text-slate-700">
                     Add Coordination Note
@@ -453,9 +815,7 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
                     noteError ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
                   }`}
                 />
-                {noteError && (
-                  <p className="text-[11px] text-rose-600">{noteError}</p>
-                )}
+                {noteError && <p className="text-[11px] text-rose-600">{noteError}</p>}
                 <div className="flex justify-end">
                   <button
                     type="submit"
@@ -503,12 +863,12 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
                   <div className="pb-2 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-mono tabular-nums text-slate-500">{ev.date}</span>
-                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span aria-hidden="true" className="text-slate-300">
+                        ·
+                      </span>
                       <span className="font-medium text-slate-700">{ev.kind}</span>
                     </div>
-                    <div className="text-xs font-semibold text-slate-900 mt-0.5">
-                      {ev.title}
-                    </div>
+                    <div className="text-xs font-semibold text-slate-900 mt-0.5">{ev.title}</div>
                     <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{ev.detail}</p>
                   </div>
                 </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -27,6 +27,7 @@ import {
   ActivityItem,
   Appointment,
   CheckInSubmission,
+  ClinicMemberStatus,
   ClinicSettings,
   FollowUpStatus,
   FollowUpType,
@@ -35,11 +36,15 @@ import {
   PortalInvitation,
   ReminderStatus,
   RepeatFrequency,
+  StaffRole,
+  StaffDoctor,
 } from './types';
-import { TODAY_ISO, initialSettings } from './data/mockData';
+import { initialSettings } from './data/mockData';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
 import {
+  PatientFirestoreCursor,
   UserClinicProfile,
+  archivePatientDoc,
   createAppointmentDoc,
   createCheckInDoc,
   createClinicWorkspace,
@@ -47,17 +52,22 @@ import {
   deleteAppointmentDoc,
   deletePatientCascadeDoc,
   fetchClinicWorkspaceContext,
+  fetchPatientById,
+  fetchPatientsPage,
   fetchUserClinicProfile,
   markCheckInReviewedDoc,
   resetClinicSampleRecords,
+  restorePatientDoc,
   syncUserProfileRole,
   updateAppointmentDoc,
   updateClinicSettingsDoc,
   updatePatientDoc,
   updatePatientNotesAndStatusDoc,
+  updatePatientReminderConsentDoc,
 } from './services/clinicService';
 import {
   allocateUniquePatientId,
+  canArchiveOrRestorePatient,
   computePatientSyncAfterAppointmentChange,
   computePatientSyncAfterAppointmentCompletion,
   generateActivityId,
@@ -65,6 +75,21 @@ import {
   prependClinicNoteSafely,
   resolveAuthenticatedActorLabel,
 } from './utils/patientHelpers';
+import {
+  formatClinicTimestampLabel,
+  getClinicTodayIso,
+  normalizeClinicSettings,
+  resolveClinicTimezone,
+} from './utils/reminderPreferences';
+import {
+  PatientPaginationState,
+  createInitialPatientPaginationState,
+  loadInitialPatientPage,
+  loadNextPatientPage,
+  refreshLoadedPatientPages,
+  runGuardedLifecycleAction,
+  upsertPatientInList,
+} from './utils/patientPagination';
 import { AuthView } from './components/AuthView';
 import { DashboardView } from './components/DashboardView';
 import { PatientManagementView } from './components/PatientManagementView';
@@ -76,7 +101,7 @@ import { PortalReviewView } from './components/PortalReviewView';
 import { PublicPatientPortalView } from './components/PublicPatientPortalView';
 import { JoinClinicView } from './components/JoinClinicView';
 import { TeamManagementView } from './components/TeamManagementView';
-import { FollowUpTrackingView } from './components/FollowUpTrackingView';
+import { FollowUpTrackingView, type TrackingFilter } from './components/FollowUpTrackingView';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { AddPatientModal } from './components/AddPatientModal';
@@ -84,6 +109,7 @@ import { EditAppointmentModal } from './components/EditAppointmentModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import {
   requestCreatePortalInvitation,
+  requestImportPortalSubmission,
   requestRevokePortalInvitation,
 } from './services/portalClient';
 import {
@@ -162,6 +188,12 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserClinicProfile | null>(null);
   const [clinicOwnerUid, setClinicOwnerUid] = useState<string>('');
+  const [currentMemberStatus, setCurrentMemberStatus] = useState<ClinicMemberStatus | null>(
+    null
+  );
+  const [memberDirectory, setMemberDirectory] = useState<
+    Record<string, { displayName: string; email: string; role: StaffRole; status: ClinicMemberStatus }>
+  >({});
   const [profileLoading, setProfileLoading] = useState(false);
   const [onboardingSubmitting, setOnboardingSubmitting] = useState(false);
   const [authFlowError, setAuthFlowError] = useState('');
@@ -169,10 +201,18 @@ export default function App() {
 
   const [dataLoading, setDataLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [lifecycleBusyPatientId, setLifecycleBusyPatientId] = useState<string | null>(null);
+  const [reminderConsentBusyPatientId, setReminderConsentBusyPatientId] = useState<string | null>(
+    null
+  );
+  const lifecycleActionLock = useRef(false);
 
   const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
-  const [trackingFilter, setTrackingFilter] = useState<FollowUpStatus | 'All'>('All');
-  const [patients, setPatients] = useState<Patient[]>([]);
+  const [trackingFilter, setTrackingFilter] = useState<TrackingFilter>('All');
+  const [patientPagination, setPatientPagination] = useState<
+    PatientPaginationState<PatientFirestoreCursor>
+  >(() => createInitialPatientPaginationState());
+  const patients = patientPagination.patients;
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [checkIns, setCheckIns] = useState<CheckInSubmission[]>([]);
   const [portalInvitations, setPortalInvitations] = useState<PortalInvitation[]>([]);
@@ -191,6 +231,7 @@ export default function App() {
     title: string;
     message: string;
     confirmLabel: string;
+    tone?: 'danger' | 'warning' | 'primary';
     onConfirm: () => Promise<void> | void;
   } | null>(null);
 
@@ -201,7 +242,9 @@ export default function App() {
   const resetWorkspaceState = () => {
     setUserProfile(null);
     setClinicOwnerUid('');
-    setPatients([]);
+    setCurrentMemberStatus(null);
+    setMemberDirectory({});
+    setPatientPagination(createInitialPatientPaginationState());
     setAppointments([]);
     setCheckIns([]);
     setPortalInvitations([]);
@@ -215,6 +258,9 @@ export default function App() {
     setEditingPatient(null);
     setEditingAppointment(null);
     setConfirmState(null);
+    setLifecycleBusyPatientId(null);
+    setReminderConsentBusyPatientId(null);
+    lifecycleActionLock.current = false;
     setFeedback(null);
     setListenerError(null);
     setMobileMenuOpen(false);
@@ -299,7 +345,7 @@ export default function App() {
         if (profile) {
           const ctx = await fetchClinicWorkspaceContext(profile.clinicId);
           if (ctx) {
-            setSettings(ctx.settings);
+            setSettings(normalizeClinicSettings(ctx.settings));
             setClinicOwnerUid(ctx.ownerUid);
           }
         }
@@ -330,6 +376,7 @@ export default function App() {
       return;
     }
 
+    let cancelled = false;
     setDataLoading(true);
     const loadedFlags = {
       patients: false,
@@ -340,6 +387,7 @@ export default function App() {
     };
 
     const markLoaded = (key: keyof typeof loadedFlags) => {
+      if (cancelled) return;
       loadedFlags[key] = true;
       if (
         loadedFlags.patients &&
@@ -353,6 +401,7 @@ export default function App() {
     };
 
     const handleListenerFailure = (error: unknown, path: string) => {
+      if (cancelled) return;
       try {
         handleFirestoreError(error, OperationType.LIST, path);
       } catch (err) {
@@ -366,25 +415,44 @@ export default function App() {
       }
     };
 
-    const patientsPath = `clinics/${activeClinicId}/patients`;
-    const unsubPatients = onSnapshot(
-      query(
-        collection(db, patientsPath),
-        where('clinicId', '==', activeClinicId),
-        limit(100)
-      ),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as Patient)
-          .sort((a, b) => a.id.localeCompare(b.id));
-        setPatients(list);
+    // Cursor-paginated patient roster load (avoids silent 100-record cutoff)
+    setPatientPagination((prev) => ({
+      ...prev,
+      loadingInitial: true,
+      error: null,
+    }));
+    void loadInitialPatientPage<PatientFirestoreCursor>({
+      fetchPage: (cursor) =>
+        fetchPatientsPage({
+          clinicId: activeClinicId,
+          cursor,
+        }),
+    })
+      .then((nextState) => {
+        if (cancelled) return;
+        setPatientPagination(nextState);
         setSelectedPatientId((prev) =>
-          prev && list.some((p) => p.id === prev) ? prev : list[0]?.id ?? ''
+          prev && nextState.patients.some((p) => p.id === prev)
+            ? prev
+            : nextState.patients[0]?.id ?? ''
         );
         markLoaded('patients');
-      },
-      (error) => handleListenerFailure(error, patientsPath)
-    );
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const msg = formatFirestoreErrorMessage(
+          err,
+          'Unable to load clinic patient directory.'
+        );
+        setPatientPagination((prev) => ({
+          ...prev,
+          loadingInitial: false,
+          loadingMore: false,
+          refreshing: false,
+          error: msg,
+        }));
+        markLoaded('patients');
+      });
 
     const appointmentsPath = `clinics/${activeClinicId}/appointments`;
     const unsubAppointments = onSnapshot(
@@ -460,7 +528,7 @@ export default function App() {
       (snap) => {
         if (!snap.exists()) return;
         const data = snap.data() as ClinicSettings & { ownerUid?: string };
-        setSettings(data);
+        setSettings(normalizeClinicSettings(data));
         if (typeof data.ownerUid === 'string') {
           setClinicOwnerUid(data.ownerUid);
         }
@@ -468,21 +536,59 @@ export default function App() {
       (error) => handleListenerFailure(error, clinicDocPath)
     );
 
+    const membersDirectoryPath = `clinics/${activeClinicId}/members`;
+    const unsubMembersDirectory = onSnapshot(
+      query(
+        collection(db, membersDirectoryPath),
+        where('clinicId', '==', activeClinicId),
+        limit(100)
+      ),
+      (snap) => {
+        const nextMap: Record<
+          string,
+          { displayName: string; email: string; role: StaffRole; status: ClinicMemberStatus }
+        > = {};
+        snap.docs.forEach((d) => {
+          const data = d.data() as {
+            uid?: string;
+            displayName?: string;
+            email?: string;
+            role?: StaffRole;
+            status?: ClinicMemberStatus;
+          };
+          const memberUid = typeof data.uid === 'string' && data.uid ? data.uid : d.id;
+          nextMap[memberUid] = {
+            displayName: typeof data.displayName === 'string' ? data.displayName : '',
+            email: typeof data.email === 'string' ? data.email : '',
+            role: data.role === 'staff' ? 'staff' : 'clinician',
+            status: data.status === 'active' ? 'active' : 'revoked',
+          };
+        });
+        setMemberDirectory(nextMap);
+      },
+      () => {
+        // Non-blocking directory lookup; fallback renders UID if unavailable
+      }
+    );
+
     const memberDocPath = `clinics/${activeClinicId}/members/${firebaseUser.uid}`;
     const unsubMember = onSnapshot(
       doc(db, 'clinics', activeClinicId, 'members', firebaseUser.uid),
       (snap) => {
         if (!snap.exists()) {
+          setCurrentMemberStatus(null);
           setListenerError('Your clinic membership record was not found.');
           setDataLoading(false);
           return;
         }
         const memberData = snap.data() as { status?: string; role?: 'clinician' | 'staff' };
         if (memberData.status !== 'active') {
+          setCurrentMemberStatus('revoked');
           setListenerError('Your clinic membership access has been revoked by the clinic owner.');
           setDataLoading(false);
           return;
         }
+        setCurrentMemberStatus('active');
         const liveRole = memberData.role === 'staff' ? 'staff' : 'clinician';
         setUserProfile((prev) => {
           if (!prev || prev.role === liveRole) return prev;
@@ -496,12 +602,13 @@ export default function App() {
     );
 
     return () => {
-      unsubPatients();
+      cancelled = true;
       unsubAppointments();
       unsubCheckIns();
       unsubInvitations();
       unsubActivities();
       unsubClinic();
+      unsubMembersDirectory();
       unsubMember();
     };
   }, [portalRoute.active, joinRoute.active, authReady, firebaseUser, activeClinicId]);
@@ -516,14 +623,35 @@ export default function App() {
     setFeedback({ type, message });
   };
 
-  const currentTimeLabel = () => {
-    const now = new Date();
-    const hours = now.getHours();
-    const mins = now.getMinutes().toString().padStart(2, '0');
-    const period = hours >= 12 ? 'PM' : 'AM';
-    const h12 = (hours % 12 || 12).toString().padStart(2, '0');
-    return `${TODAY_ISO} ${h12}:${mins} ${period}`;
-  };
+  const resolvedClinicTimezone = resolveClinicTimezone(settings.timezone);
+  const clinicTodayIso = getClinicTodayIso(resolvedClinicTimezone);
+
+  const currentTimeLabel = () => formatClinicTimestampLabel(resolvedClinicTimezone);
+
+  const activeClinicDoctors = useMemo(() => {
+    const list: StaffDoctor[] = [...settings.staffDoctors];
+    const existingEmails = new Set(list.map((d) => d.email.toLowerCase()).filter(Boolean));
+    const existingIds = new Set(list.map((d) => d.id));
+
+    if (memberDirectory) {
+      for (const [uid, mem] of Object.entries(memberDirectory)) {
+        if (
+          mem.status === 'active' &&
+          !existingIds.has(uid) &&
+          (!mem.email || !existingEmails.has(mem.email.toLowerCase()))
+        ) {
+          list.push({
+            id: uid,
+            name: mem.displayName || mem.email?.split('@')[0] || 'Clinic Clinician',
+            role: mem.role === 'clinician' ? 'Clinician' : 'Staff',
+            specialty: 'Clinical Care',
+            email: mem.email || '',
+          });
+        }
+      }
+    }
+    return list;
+  }, [settings.staffDoctors, memberDirectory]);
 
   const buildActivityRecord = (
     item: Omit<ActivityItem, 'id' | 'timestamp'>
@@ -549,7 +677,92 @@ export default function App() {
       patients,
       nextAppointments,
       fallbackNextFollowUp,
+      todayIso: clinicTodayIso,
     });
+
+  const refreshPatientsAfterMutation = useCallback(
+    async (ensurePatientId?: string | null, pagesOverride?: number) => {
+      if (!activeClinicId) return;
+      const pagesToLoad = pagesOverride ?? Math.max(1, patientPagination.pagesLoaded);
+      setPatientPagination((prev) => ({
+        ...prev,
+        refreshing: true,
+        error: null,
+      }));
+      try {
+        const refreshed = await refreshLoadedPatientPages<PatientFirestoreCursor>({
+          pagesToLoad,
+          fetchPage: (cursor) =>
+            fetchPatientsPage({
+              clinicId: activeClinicId,
+              cursor,
+            }),
+          ensurePatientId,
+          fetchPatientById: (pid) => fetchPatientById(activeClinicId, pid),
+        });
+        setPatientPagination(refreshed);
+        setSelectedPatientId((prev) => {
+          const targetId = ensurePatientId ?? prev;
+          if (targetId && refreshed.patients.some((p) => p.id === targetId)) {
+            return targetId;
+          }
+          if (prev && refreshed.patients.some((p) => p.id === prev)) {
+            return prev;
+          }
+          return refreshed.patients[0]?.id ?? '';
+        });
+      } catch (err) {
+        setPatientPagination((prev) => ({
+          ...prev,
+          refreshing: false,
+          loadingInitial: false,
+          loadingMore: false,
+          error: formatFirestoreErrorMessage(
+            err,
+            'Failed to refresh patient roster from Cloud Firestore.'
+          ),
+        }));
+      }
+    },
+    [activeClinicId, patientPagination.pagesLoaded]
+  );
+
+  const handleLoadMorePatients = useCallback(async () => {
+    if (
+      !activeClinicId ||
+      !patientPagination.hasMore ||
+      patientPagination.loadingMore ||
+      patientPagination.loadingInitial ||
+      !patientPagination.nextCursor
+    ) {
+      return;
+    }
+    setPatientPagination((prev) => ({
+      ...prev,
+      loadingMore: true,
+      error: null,
+    }));
+    try {
+      const nextState = await loadNextPatientPage({
+        state: patientPagination,
+        fetchPage: (cursor) =>
+          fetchPatientsPage({
+            clinicId: activeClinicId,
+            cursor,
+          }),
+      });
+      setPatientPagination(nextState);
+    } catch (err) {
+      setPatientPagination((prev) => ({
+        ...prev,
+        loadingMore: false,
+        error: formatFirestoreErrorMessage(
+          err,
+          'Unable to load the next page of patient records.'
+        ),
+      }));
+    }
+  }, [activeClinicId, patientPagination]);
 
   const handleCompleteOnboarding = async (input: {
     clinicId: string;
@@ -566,8 +779,9 @@ export default function App() {
         user: firebaseUser,
         ...input,
       });
-      setSettings(result.settings);
+      setSettings(normalizeClinicSettings(result.settings));
       setClinicOwnerUid(result.ownerUid);
+      setCurrentMemberStatus('active');
       setUserProfile(result.profile);
       showFeedback(
         'success',
@@ -590,7 +804,7 @@ export default function App() {
     await signOut(auth);
   };
 
-  const handleNavigate = (module: ModuleId, filter?: FollowUpStatus | 'All') => {
+  const handleNavigate = (module: ModuleId, filter?: TrackingFilter) => {
     if (module === 'tracking' && filter) {
       setTrackingFilter(filter);
     }
@@ -602,6 +816,19 @@ export default function App() {
     setSelectedPatientId(patientId);
     setActiveModule('patient-profile');
     setMobileMenuOpen(false);
+    if (activeClinicId && !patients.some((p) => p.id === patientId)) {
+      void fetchPatientById(activeClinicId, patientId)
+        .then((fetched) => {
+          if (!fetched) return;
+          setPatientPagination((prev) => ({
+            ...prev,
+            patients: upsertPatientInList(prev.patients, fetched),
+          }));
+        })
+        .catch(() => {
+          // Profile view safely handles absent records
+        });
+    }
   };
 
   const handleScheduleForPatient = (patientId: string) => {
@@ -634,7 +861,7 @@ export default function App() {
           {
             id: generateNoteId(),
             author: authenticatedActorLabel,
-            createdAt: TODAY_ISO,
+            createdAt: clinicTodayIso,
             category: 'Administrative',
             text: 'Sample patient registered in Cloud Firestore prototype.',
           },
@@ -651,7 +878,7 @@ export default function App() {
             time: '10:00 AM',
             type: 'Routine Follow-Up',
             repeatFrequency: 'Monthly',
-            status: newPatient.nextFollowUp < TODAY_ISO ? 'Overdue' : 'Scheduled',
+            status: newPatient.nextFollowUp < clinicTodayIso ? 'Overdue' : 'Scheduled',
             reminderStatus: 'Scheduled',
             notes: 'Initial scheduled follow-up from patient registration.',
           }
@@ -669,6 +896,7 @@ export default function App() {
         activity,
       });
 
+      await refreshPatientsAfterMutation(newId);
       if (!selectedPatientId) {
         setSelectedPatientId(newId);
       }
@@ -698,10 +926,16 @@ export default function App() {
         detail: `${updated.careCategory} · ${updated.assignedDoctorName}`,
         patientId: updated.id,
       });
+      const previousPatient =
+        editingPatient?.id === updated.id
+          ? editingPatient
+          : patients.find((p) => p.id === updated.id);
       await updatePatientDoc(activeClinicId, updated, relatedApts, relatedChks, {
         uid: firebaseUser.uid,
         activity,
+        previousReminderOptIn: previousPatient?.reminderOptIn === true,
       });
+      await refreshPatientsAfterMutation(updated.id);
       showFeedback('success', `Updated sample patient record for ${updated.name}.`);
     } catch (err) {
       showFeedback(
@@ -713,6 +947,165 @@ export default function App() {
     }
   };
 
+  const handleUpdatePatientReminderConsent = async (
+    patient: Patient,
+    optIn: boolean,
+    source?: string
+  ) => {
+    if (!firebaseUser || !activeClinicId || reminderConsentBusyPatientId) return;
+    if (optIn && patient.recordStatus === 'archived') {
+      showFeedback(
+        'error',
+        'Archived patient records cannot be opted into external reminders.'
+      );
+      return;
+    }
+
+    setReminderConsentBusyPatientId(patient.id);
+    setIsSaving(true);
+    try {
+      const activity = buildActivityRecord({
+        type: 'patient',
+        title: optIn
+          ? `Reminder opt-in recorded for ${patient.name}`
+          : `Reminder consent withdrawn for ${patient.name}`,
+        detail: `${optIn ? 'Opted in' : 'Opted out'} via ${source ?? 'patient-profile'} by ${authenticatedActorLabel}.`,
+        patientId: patient.id,
+      });
+      await updatePatientReminderConsentDoc(
+        activeClinicId,
+        firebaseUser.uid,
+        patient,
+        optIn,
+        source ?? 'patient-profile',
+        activity
+      );
+      await refreshPatientsAfterMutation(patient.id);
+      showFeedback(
+        'success',
+        optIn
+          ? `Recorded external reminder opt-in consent for ${patient.name}.`
+          : `Withdrew external reminder consent for ${patient.name}.`
+      );
+    } catch (err) {
+      showFeedback(
+        'error',
+        formatFirestoreErrorMessage(
+          err,
+          'Failed to update patient reminder consent.'
+        )
+      );
+    } finally {
+      setIsSaving(false);
+      setReminderConsentBusyPatientId(null);
+    }
+  };
+
+  const canManagePatientLifecycle = canArchiveOrRestorePatient({
+    uid: firebaseUser?.uid,
+    clinicOwnerUid,
+    memberRole: userProfile?.role ?? null,
+    memberStatus: currentMemberStatus,
+  });
+
+  const handleRequestArchivePatient = (patient: Patient) => {
+    if (!firebaseUser || !activeClinicId || !canManagePatientLifecycle || lifecycleBusyPatientId) {
+      return;
+    }
+    const actorUid = firebaseUser.uid;
+    setConfirmState({
+      title: 'Archive Patient Record',
+      message: `Archive "${patient.name}" (${patient.id})? Historical appointments, check-ins, and coordination notes remain preserved, and a clinic owner or clinician can restore this record at any time.`,
+      confirmLabel: 'Archive Patient',
+      tone: 'warning',
+      onConfirm: async () => {
+        await runGuardedLifecycleAction({
+          actionLock: lifecycleActionLock,
+          execute: async () => {
+            setLifecycleBusyPatientId(patient.id);
+            setIsSaving(true);
+            try {
+              const activity = buildActivityRecord({
+                type: 'patient',
+                title: `Archived patient record: ${patient.name}`,
+                detail: `Archived ${patient.id} by ${authenticatedActorLabel}. Historical records preserved.`,
+                patientId: patient.id,
+              });
+              await archivePatientDoc(activeClinicId, actorUid, patient.id, activity);
+              await refreshPatientsAfterMutation(patient.id);
+              showFeedback(
+                'success',
+                `Archived patient ${patient.name} (${patient.id}). Historical records remain preserved.`
+              );
+              setConfirmState(null);
+            } catch (err) {
+              showFeedback(
+                'error',
+                formatFirestoreErrorMessage(
+                  err,
+                  'Failed to archive patient record. Verify your role and clinic membership.'
+                )
+              );
+            } finally {
+              setIsSaving(false);
+              setLifecycleBusyPatientId(null);
+            }
+          },
+        });
+      },
+    });
+  };
+
+  const handleRequestRestorePatient = (patient: Patient) => {
+    if (!firebaseUser || !activeClinicId || !canManagePatientLifecycle || lifecycleBusyPatientId) {
+      return;
+    }
+    const actorUid = firebaseUser.uid;
+    setConfirmState({
+      title: 'Restore Patient Record',
+      message: `Restore "${patient.name}" (${patient.id}) back to Active status?`,
+      confirmLabel: 'Restore Patient',
+      tone: 'primary',
+      onConfirm: async () => {
+        await runGuardedLifecycleAction({
+          actionLock: lifecycleActionLock,
+          execute: async () => {
+            setLifecycleBusyPatientId(patient.id);
+            setIsSaving(true);
+            try {
+              const activity = buildActivityRecord({
+                type: 'patient',
+                title: `Restored patient record: ${patient.name}`,
+                detail: `Restored ${patient.id} to active status by ${authenticatedActorLabel}.`,
+                patientId: patient.id,
+              });
+              await restorePatientDoc(activeClinicId, actorUid, patient.id, activity);
+              await refreshPatientsAfterMutation(patient.id);
+              showFeedback(
+                'success',
+                `Restored patient ${patient.name} (${patient.id}) to active status.`
+              );
+              setConfirmState(null);
+            } catch (err) {
+              showFeedback(
+                'error',
+                formatFirestoreErrorMessage(
+                  err,
+                  'Failed to restore patient record. Verify your role and clinic membership.'
+                )
+              );
+            } finally {
+              setIsSaving(false);
+              setLifecycleBusyPatientId(null);
+            }
+          },
+        });
+      },
+    });
+  };
+
+  // Legacy Stage 6B.1 cascade helper retained only for contract reference;
+  // permanent patient deletion is disabled in Stage 6B.2/6B.3 Firestore Rules & UI.
   const handleRequestDeletePatient = (patient: Patient) => {
     if (!firebaseUser || !activeClinicId) return;
     const actorUid = firebaseUser.uid;
@@ -740,6 +1133,7 @@ export default function App() {
             uid: actorUid,
             activity,
           });
+          await refreshPatientsAfterMutation();
           showFeedback('success', `Deleted sample patient ${patient.name} (${patient.id}).`);
           setConfirmState(null);
         } catch (err) {
@@ -753,6 +1147,7 @@ export default function App() {
       },
     });
   };
+  void handleRequestDeletePatient;
 
   const handleCreateAppointment = async (input: {
     patientId: string;
@@ -772,7 +1167,7 @@ export default function App() {
 
     setIsSaving(true);
     try {
-      const isOverdue = input.date < TODAY_ISO;
+      const isOverdue = input.date < clinicTodayIso;
       const newApt: Appointment = {
         id: `APT-${Date.now()}`,
         patientId: patient.id,
@@ -794,14 +1189,20 @@ export default function App() {
         patientId: patient.id,
       });
 
+      const createSync = computePatientSyncFromAppointments(patient.id, [
+        ...appointments,
+        newApt,
+      ]);
+
       await createAppointmentDoc(
         activeClinicId,
         firebaseUser.uid,
         newApt,
-        input.date,
-        isOverdue ? 'Overdue' : 'Upcoming',
+        createSync.nextFollowUp ?? input.date,
+        createSync.status,
         activity
       );
+      await refreshPatientsAfterMutation(patient.id);
       showFeedback(
         'success',
         `Scheduled ${input.type} for ${patient.name} on ${input.date} at ${input.time}.`
@@ -820,30 +1221,82 @@ export default function App() {
     if (!firebaseUser || !activeClinicId) return;
     setIsSaving(true);
     try {
+      const prevApt = appointments.find((a) => a.id === updated.id);
+      const nowIso = new Date().toISOString();
+      const enrichedApt: Appointment = {
+        ...updated,
+        updatedByUid: firebaseUser.uid,
+        ...(updated.status === 'Completed' && prevApt?.status !== 'Completed'
+          ? {
+              completedAt: updated.completedAt || nowIso,
+              completedByUid: updated.completedByUid || firebaseUser.uid,
+            }
+          : {}),
+        ...(updated.status === 'Cancelled' && prevApt?.status !== 'Cancelled'
+          ? {
+              cancelledAt: updated.cancelledAt || nowIso,
+              cancelledByUid: updated.cancelledByUid || firebaseUser.uid,
+            }
+          : {}),
+      };
+
       const nextAppointments = appointments.map((a) =>
-        a.id === updated.id ? updated : a
+        a.id === enrichedApt.id ? enrichedApt : a
       );
-      const sync = computePatientSyncFromAppointments(
-        updated.patientId,
-        nextAppointments
-      );
+
+      let syncNextFollowUp: string | null;
+      let syncStatus: FollowUpStatus;
+      let syncLastAppointment: string | undefined;
+
+      if (enrichedApt.status === 'Completed' && prevApt?.status !== 'Completed') {
+        const completionSync = computePatientSyncAfterAppointmentCompletion({
+          completedAppointment: enrichedApt,
+          nextAppointments,
+          todayIso: clinicTodayIso,
+        });
+        syncNextFollowUp = completionSync.nextFollowUp;
+        syncStatus = completionSync.status;
+        syncLastAppointment = completionSync.lastAppointment;
+      } else {
+        const changeSync = computePatientSyncFromAppointments(
+          enrichedApt.patientId,
+          nextAppointments
+        );
+        syncNextFollowUp = changeSync.nextFollowUp;
+        syncStatus = changeSync.status;
+      }
+
+      const dateChanged = Boolean(prevApt && prevApt.date !== enrichedApt.date);
+      const statusChanged = Boolean(prevApt && prevApt.status !== enrichedApt.status);
+      const activityTitle = dateChanged
+        ? `Follow-up date updated for ${enrichedApt.patientName}`
+        : `Updated follow-up for ${enrichedApt.patientName}`;
+      const activityDetail = dateChanged
+        ? `Changed date from ${prevApt!.date} to ${enrichedApt.date} at ${enrichedApt.time} · ${enrichedApt.type} (${enrichedApt.status}) by ${authenticatedActorLabel}.`
+        : statusChanged
+        ? `${enrichedApt.date} at ${enrichedApt.time} · ${enrichedApt.type} status ${prevApt!.status} -> ${enrichedApt.status} by ${authenticatedActorLabel}.`
+        : `${enrichedApt.date} at ${enrichedApt.time} · ${enrichedApt.type} (${enrichedApt.status}) by ${authenticatedActorLabel}.`;
+
       const activity = buildActivityRecord({
         type: 'appointment',
-        title: `Updated follow-up for ${updated.patientName}`,
-        detail: `${updated.date} at ${updated.time} · ${updated.type} (${updated.status})`,
-        patientId: updated.patientId,
+        title: activityTitle,
+        detail: activityDetail,
+        patientId: enrichedApt.patientId,
       });
+
       await updateAppointmentDoc(
         activeClinicId,
-        updated,
+        enrichedApt,
         {
-          patientId: updated.patientId,
-          nextFollowUp: sync.nextFollowUp,
-          status: sync.status,
+          patientId: enrichedApt.patientId,
+          nextFollowUp: syncNextFollowUp,
+          status: syncStatus,
+          ...(syncLastAppointment ? { lastAppointment: syncLastAppointment } : {}),
         },
         { uid: firebaseUser.uid, activity }
       );
-      showFeedback('success', `Updated appointment for ${updated.patientName}.`);
+      await refreshPatientsAfterMutation(enrichedApt.patientId);
+      showFeedback('success', `Updated appointment for ${enrichedApt.patientName}.`);
     } catch (err) {
       showFeedback(
         'error',
@@ -885,6 +1338,7 @@ export default function App() {
             },
             { uid: actorUid, activity }
           );
+          await refreshPatientsAfterMutation(appointment.patientId);
           showFeedback(
             'success',
             `Deleted appointment for ${appointment.patientName} on ${appointment.date}.`
@@ -942,14 +1396,20 @@ export default function App() {
 
     setIsSaving(true);
     try {
-      const updatedApt: Appointment = { ...apt, status: 'Completed' };
+      const updatedApt: Appointment = {
+        ...apt,
+        status: 'Completed',
+        updatedByUid: firebaseUser.uid,
+        completedAt: new Date().toISOString(),
+        completedByUid: firebaseUser.uid,
+      };
       const nextAppointments = appointments.map((a) =>
         a.id === appointmentId ? updatedApt : a
       );
       const completionSync = computePatientSyncAfterAppointmentCompletion({
         completedAppointment: updatedApt,
         nextAppointments,
-        todayIso: TODAY_ISO,
+        todayIso: clinicTodayIso,
       });
       const activity = buildActivityRecord({
         type: 'appointment',
@@ -969,6 +1429,7 @@ export default function App() {
         },
         { uid: firebaseUser.uid, activity }
       );
+      await refreshPatientsAfterMutation(apt.patientId);
       showFeedback('success', `Marked appointment for ${apt.patientName} as completed.`);
     } catch (err) {
       showFeedback(
@@ -978,6 +1439,68 @@ export default function App() {
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleMarkAppointmentMissed = (appointmentId: string) => {
+    if (!firebaseUser || !activeClinicId) return;
+    const apt = appointments.find((a) => a.id === appointmentId);
+    if (!apt) return;
+
+    const actorUid = firebaseUser.uid;
+    const actorLabel = authenticatedActorLabel;
+    setConfirmState({
+      title: 'Mark Appointment Missed',
+      message: `Mark the ${apt.type} appointment for ${apt.patientName} on ${apt.date} at ${apt.time} as Missed? Historical details will remain preserved and the patient's next follow-up will be re-evaluated.`,
+      confirmLabel: 'Mark Missed',
+      tone: 'danger',
+      onConfirm: async () => {
+        setIsSaving(true);
+        try {
+          const updatedApt: Appointment = {
+            ...apt,
+            status: 'Missed',
+            updatedByUid: actorUid,
+          };
+          const nextAppointments = appointments.map((a) =>
+            a.id === appointmentId ? updatedApt : a
+          );
+          const sync = computePatientSyncFromAppointments(
+            apt.patientId,
+            nextAppointments
+          );
+          const activity = buildActivityRecord({
+            type: 'appointment',
+            title: `Marked appointment missed for ${apt.patientName}`,
+            detail: `${apt.date} at ${apt.time} · ${apt.type} marked Missed by ${actorLabel}.`,
+            patientId: apt.patientId,
+          });
+
+          await updateAppointmentDoc(
+            activeClinicId,
+            updatedApt,
+            {
+              patientId: apt.patientId,
+              nextFollowUp: sync.nextFollowUp,
+              status: sync.status,
+            },
+            { uid: actorUid, activity }
+          );
+          await refreshPatientsAfterMutation(apt.patientId);
+          showFeedback(
+            'success',
+            `Marked appointment on ${apt.date} for ${apt.patientName} as Missed.`
+          );
+          setConfirmState(null);
+        } catch (err) {
+          showFeedback(
+            'error',
+            formatFirestoreErrorMessage(err, 'Failed to mark appointment missed.')
+          );
+        } finally {
+          setIsSaving(false);
+        }
+      },
+    });
   };
 
   const handleAddNote = async (
@@ -992,7 +1515,7 @@ export default function App() {
     const noteResult = prependClinicNoteSafely(patient.clinicNotes, {
       id: generateNoteId(),
       author: authenticatedActorLabel,
-      createdAt: TODAY_ISO,
+      createdAt: clinicTodayIso,
       category,
       text: text.trim().slice(0, 1000),
     });
@@ -1017,6 +1540,7 @@ export default function App() {
         { clinicNotes: noteResult.notes },
         { uid: firebaseUser.uid, activity }
       );
+      await refreshPatientsAfterMutation(patientId);
       showFeedback('success', `Saved coordination note for ${patient.name}.`);
     } catch (err) {
       showFeedback(
@@ -1079,6 +1603,7 @@ export default function App() {
         nextStatus,
         activity
       );
+      await refreshPatientsAfterMutation(patient.id);
       showFeedback('success', `Saved sample check-in for ${patient.name} to Firestore.`);
     } catch (err) {
       showFeedback(
@@ -1121,6 +1646,9 @@ export default function App() {
         nextStatus,
         { uid: firebaseUser.uid, activity }
       );
+      if (nextStatus) {
+        await refreshPatientsAfterMutation(target.patientId);
+      }
       showFeedback('success', `Check-in for ${target.patientName} marked as reviewed.`);
     } catch (err) {
       showFeedback(
@@ -1160,6 +1688,7 @@ export default function App() {
         { status: nextStatus },
         { uid: firebaseUser.uid, activity }
       );
+      await refreshPatientsAfterMutation(patientId);
       showFeedback('success', `Cleared review status for ${patient.name}.`);
     } catch (err) {
       showFeedback(
@@ -1179,14 +1708,14 @@ export default function App() {
     setIsSaving(true);
     try {
       const nextStatus: FollowUpStatus =
-        patient.nextFollowUp && patient.nextFollowUp >= TODAY_ISO
+        patient.nextFollowUp && patient.nextFollowUp >= clinicTodayIso
           ? 'Upcoming'
           : 'Completed';
 
       const noteResult = prependClinicNoteSafely(patient.clinicNotes, {
         id: generateNoteId(),
         author: authenticatedActorLabel,
-        createdAt: TODAY_ISO,
+        createdAt: clinicTodayIso,
         category: 'Coordination',
         text: `Completed outreach via ${patient.preferredChannel} following patient contact request.`,
       });
@@ -1206,6 +1735,7 @@ export default function App() {
           : { status: nextStatus },
         { uid: firebaseUser.uid, activity }
       );
+      await refreshPatientsAfterMutation(patientId);
       showFeedback(
         'success',
         noteResult.ok
@@ -1241,6 +1771,7 @@ export default function App() {
         { status },
         { uid: firebaseUser.uid, activity }
       );
+      await refreshPatientsAfterMutation(patientId);
       showFeedback('success', `Updated ${patient.name} status to ${status}.`);
     } catch (err) {
       showFeedback(
@@ -1257,7 +1788,7 @@ export default function App() {
     setIsSaving(true);
     try {
       await updateClinicSettingsDoc(activeClinicId, updated);
-      setSettings(updated);
+      setSettings(normalizeClinicSettings(updated));
       showFeedback('success', 'Clinic settings saved to Cloud Firestore.');
       return true;
     } catch (err) {
@@ -1281,6 +1812,7 @@ export default function App() {
         setIsSaving(true);
         try {
           await resetClinicSampleRecords(activeClinicId, firebaseUser.uid);
+          await refreshPatientsAfterMutation(null, 1);
           setConfirmState(null);
           showFeedback(
             'success',
@@ -1386,7 +1918,7 @@ export default function App() {
             if (loadedProfile) {
               const ctx = await fetchClinicWorkspaceContext(loadedProfile.clinicId);
               if (ctx) {
-                setSettings(ctx.settings);
+                setSettings(normalizeClinicSettings(ctx.settings));
                 setClinicOwnerUid(ctx.ownerUid);
               }
             }
@@ -1717,6 +2249,8 @@ export default function App() {
                   appointments={appointments}
                   checkIns={checkIns}
                   activities={activities}
+                  clinicTimezone={resolvedClinicTimezone}
+                  todayIso={clinicTodayIso}
                   onNavigate={handleNavigate}
                   onSelectPatient={handleSelectPatient}
                   onOpenAddPatient={handleOpenAddPatient}
@@ -1728,11 +2262,25 @@ export default function App() {
               {activeModule === 'patients' && (
                 <PatientManagementView
                   patients={patients}
+                  canManageLifecycle={canManagePatientLifecycle}
+                  currentUid={firebaseUser.uid}
+                  memberDirectory={memberDirectory}
+                  hasMorePatients={patientPagination.hasMore}
+                  patientsLoading={
+                    patientPagination.loadingInitial || patientPagination.refreshing
+                  }
+                  patientsLoadingMore={patientPagination.loadingMore}
+                  patientsError={patientPagination.error}
+                  lifecycleBusyPatientId={lifecycleBusyPatientId}
+                  onLoadMorePatients={() => void handleLoadMorePatients()}
+                  onRetryLoadPatients={() => void refreshPatientsAfterMutation()}
+                  onRefreshPatients={() => void refreshPatientsAfterMutation()}
                   onSelectPatient={handleSelectPatient}
                   onScheduleForPatient={handleScheduleForPatient}
                   onOpenAddPatient={handleOpenAddPatient}
                   onEditPatient={handleOpenEditPatient}
-                  onDeletePatient={handleRequestDeletePatient}
+                  onRequestArchivePatient={handleRequestArchivePatient}
+                  onRequestRestorePatient={handleRequestRestorePatient}
                 />
               )}
 
@@ -1743,13 +2291,26 @@ export default function App() {
                     allPatients={patients}
                     appointments={appointments}
                     checkIns={checkIns}
+                    activities={activities}
+                    clinicTimezone={resolvedClinicTimezone}
+                    todayIso={clinicTodayIso}
+                    canManageLifecycle={canManagePatientLifecycle}
+                    isLifecycleBusy={lifecycleBusyPatientId === activePatient.id}
+                    isReminderConsentBusy={
+                      reminderConsentBusyPatientId === activePatient.id
+                    }
+                    currentUid={firebaseUser.uid}
+                    memberDirectory={memberDirectory}
                     onBackToList={() => handleNavigate('patients')}
                     onSelectPatient={handleSelectPatient}
                     onEditPatient={handleOpenEditPatient}
-                    onDeletePatient={handleRequestDeletePatient}
+                    onUpdatePatientReminderConsent={handleUpdatePatientReminderConsent}
+                    onRequestArchivePatient={handleRequestArchivePatient}
+                    onRequestRestorePatient={handleRequestRestorePatient}
                     onAddNote={handleAddNote}
                     onScheduleForPatient={handleScheduleForPatient}
                     onCompleteAppointment={handleCompleteAppointment}
+                    onMarkAppointmentMissed={handleMarkAppointmentMissed}
                     onEditAppointment={setEditingAppointment}
                     onDeleteAppointment={handleRequestDeleteAppointment}
                     onMarkCheckInReviewed={handleMarkCheckInReviewed}
@@ -1783,6 +2344,9 @@ export default function App() {
                   patients={patients}
                   appointments={appointments}
                   preselectedPatientId={schedulerPreselectPatientId}
+                  clinicTimezone={resolvedClinicTimezone}
+                  todayIso={clinicTodayIso}
+                  reminderLeadTimes={settings.reminderLeadTimes}
                   onCreateAppointment={handleCreateAppointment}
                   onUpdateReminder={handleUpdateReminder}
                   onCompleteAppointment={handleCompleteAppointment}
@@ -1835,6 +2399,13 @@ export default function App() {
                   onNavigateToPatient={handleSelectPatient}
                   onMarkCheckInReviewed={handleMarkCheckInReviewed}
                   onActionFeedback={showFeedback}
+                  onImportSubmission={async (params) => {
+                    const result = await requestImportPortalSubmission(params);
+                    if (result?.patientId) {
+                      void refreshPatientsAfterMutation(result.patientId);
+                    }
+                    return result;
+                  }}
                 />
               )}
 
@@ -1843,13 +2414,16 @@ export default function App() {
                   patients={patients}
                   appointments={appointments}
                   checkIns={checkIns}
-                  doctors={settings.staffDoctors}
+                  doctors={activeClinicDoctors}
+                  clinicTimezone={resolvedClinicTimezone}
+                  todayIso={clinicTodayIso}
                   initialFilter={trackingFilter}
                   onSelectPatient={handleSelectPatient}
                   onScheduleForPatient={handleScheduleForPatient}
                   onUpdatePatientStatus={handleUpdatePatientStatus}
                   onResolveContactRequest={handleResolveContactRequest}
                   onMarkCheckInReviewedByPatient={handleMarkCheckInReviewedByPatient}
+                  onMarkAppointmentMissed={handleMarkAppointmentMissed}
                   onEditAppointment={setEditingAppointment}
                   onDeleteAppointment={handleRequestDeleteAppointment}
                 />
@@ -1861,7 +2435,9 @@ export default function App() {
                   patients={patients}
                   appointments={appointments}
                   checkIns={checkIns}
-                  doctors={settings.staffDoctors}
+                  doctors={activeClinicDoctors}
+                  clinicTimezone={resolvedClinicTimezone}
+                  todayIso={clinicTodayIso}
                 />
               )}
 
@@ -1892,11 +2468,13 @@ export default function App() {
       <AddPatientModal
         isOpen={isPatientModalOpen}
         editingPatient={editingPatient}
+        clinicTimezone={resolvedClinicTimezone}
+        todayIso={clinicTodayIso}
         onClose={() => {
           setIsPatientModalOpen(false);
           setEditingPatient(null);
         }}
-        doctors={settings.staffDoctors}
+        doctors={activeClinicDoctors}
         onAddPatient={handleAddPatient}
         onUpdatePatient={handleUpdatePatient}
       />
@@ -1908,14 +2486,20 @@ export default function App() {
         onSave={handleUpdateAppointment}
       />
 
-      {/* Delete / Reset Confirmation Modal */}
+      {/* Archive / Restore / Delete / Reset Confirmation Modal */}
       <ConfirmDialog
         isOpen={Boolean(confirmState)}
         title={confirmState?.title ?? ''}
         message={confirmState?.message ?? ''}
         confirmLabel={confirmState?.confirmLabel ?? 'Confirm'}
+        tone={confirmState?.tone ?? 'danger'}
+        isBusy={Boolean(lifecycleBusyPatientId) || isSaving}
         onConfirm={() => confirmState?.onConfirm()}
-        onCancel={() => setConfirmState(null)}
+        onCancel={() => {
+          if (!lifecycleBusyPatientId && !isSaving) {
+            setConfirmState(null);
+          }
+        }}
       />
     </div>
   );

@@ -2590,7 +2590,215 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
     await assertSucceeds(deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'checkIns', 'CHK-REVIEWED-1')));
     await assertSucceeds(deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'checkIns', 'CHK-PORTAL-1')));
   });
+
+  it('19. Phase 7D.1 Clinic Timezone, Reminder Lead Times & Patient Reminder Consent: owner-only clinic settings, actor anti-forgery, archived patient opt-in block, legacy compatibility, and clinic isolation', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const ctxB = await seedClinicWithOwner(USER_B_UID, 'beta@example.org', CLINIC_B);
+    const dbA = ctxA.firestore();
+    const dbB = ctxB.firestore();
+
+    const CLINICIAN_A_UID = 'uid-clinician-alpha';
+    await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+      const adminDb = adminCtx.firestore();
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'members', CLINICIAN_A_UID), {
+        uid: CLINICIAN_A_UID,
+        clinicId: CLINIC_A,
+        email: 'clinician@example.org',
+        displayName: 'Dr. Priya Patel',
+        role: 'clinician',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        uid: STAFF_A_UID,
+        clinicId: CLINIC_A,
+        email: 'staff@example.org',
+        displayName: 'Staff Coordinator',
+        role: 'staff',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      });
+      // Legacy patient without reminderOptIn fields
+      await setDoc(
+        doc(adminDb, 'clinics', CLINIC_A, 'patients', 'MF-7D1-LEGACY'),
+        buildPatientPayload(CLINIC_A, 'MF-7D1-LEGACY', USER_A_UID)
+      );
+      // Archived patient
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'patients', 'MF-7D1-ARCHIVED'), {
+        ...buildPatientPayload(CLINIC_A, 'MF-7D1-ARCHIVED', USER_A_UID),
+        recordStatus: 'archived',
+        archivedAt: serverTimestamp(),
+        archivedByUid: USER_A_UID,
+      });
+    });
+
+    const clinicianDb = testEnv
+      .authenticatedContext(CLINICIAN_A_UID, { email: 'clinician@example.org', email_verified: true })
+      .firestore();
+    const staffDb = testEnv
+      .authenticatedContext(STAFF_A_UID, { email: 'staff@example.org', email_verified: true })
+      .firestore();
+
+    // 1. Clinic owner can update timezone, reminderLeadTimes, and notification toggles
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        timezone: 'America/New_York',
+        reminderLeadTimes: ['48h', '24h', 'due_today'],
+        notifications: {
+          upcomingReminders: true,
+          overdueAlerts: true,
+          contactRequestPriority: false,
+          checkInQueueDigest: true,
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 2. Non-owner clinician, staff, and Clinic B owner cannot update clinic timezone/lead times
+    await assertFails(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A), {
+        timezone: 'Asia/Dubai',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A), {
+        reminderLeadTimes: ['24h'],
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbB, 'clinics', CLINIC_A), {
+        timezone: 'Europe/London',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 3. Invalid timezone or invalid/duplicate reminderLeadTimes are rejected even for clinic owner
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        timezone: 'InvalidZone',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        reminderLeadTimes: ['24h', '24h'],
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        reminderLeadTimes: ['72h'],
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 4. Forged consent actor attribution on create is blocked
+    await assertFails(
+      setDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-7D1-FORGE-CREATE'), {
+        ...buildPatientPayload(CLINIC_A, 'MF-7D1-FORGE-CREATE', STAFF_A_UID),
+        reminderOptIn: true,
+        reminderConsentAt: serverTimestamp(),
+        reminderConsentSource: 'staff-intake',
+        reminderOptOutAt: null,
+        reminderConsentByUid: USER_A_UID,
+      })
+    );
+
+    // 5. Valid patient creation with explicit opt-in succeeds
+    await assertSucceeds(
+      setDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-7D1-OPTIN'), {
+        ...buildPatientPayload(CLINIC_A, 'MF-7D1-OPTIN', STAFF_A_UID),
+        reminderOptIn: true,
+        reminderConsentAt: serverTimestamp(),
+        reminderConsentSource: 'patient-registration',
+        reminderOptOutAt: null,
+        reminderConsentByUid: STAFF_A_UID,
+      })
+    );
+
+    // 6. Legacy patient can opt in and then opt out cleanly, while forged actor attribution fails
+    await assertFails(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-7D1-LEGACY'), {
+        reminderOptIn: true,
+        reminderConsentAt: serverTimestamp(),
+        reminderConsentSource: 'clinic-profile',
+        reminderOptOutAt: null,
+        reminderConsentByUid: USER_A_UID, // forged
+        updatedAt: serverTimestamp(),
+        updatedByUid: STAFF_A_UID,
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-7D1-LEGACY'), {
+        reminderOptIn: true,
+        reminderConsentAt: serverTimestamp(),
+        reminderConsentSource: 'clinic-profile',
+        reminderOptOutAt: null,
+        reminderConsentByUid: STAFF_A_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: STAFF_A_UID,
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'patients', 'MF-7D1-LEGACY'), {
+        reminderOptIn: false,
+        reminderOptOutAt: serverTimestamp(),
+        reminderConsentSource: 'patient-request-opt-out',
+        reminderConsentByUid: CLINICIAN_A_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: CLINICIAN_A_UID,
+      })
+    );
+
+    // 7. Archived patients cannot be opted into external reminders
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-7D1-ARCHIVED'), {
+        reminderOptIn: true,
+        reminderConsentAt: serverTimestamp(),
+        reminderConsentSource: 'clinic-profile',
+        reminderOptOutAt: null,
+        reminderConsentByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: USER_A_UID,
+      })
+    );
+
+    // 8. Cross-clinic isolation and revoked member block on patient consent
+    await assertFails(
+      updateDoc(doc(dbB, 'clinics', CLINIC_A, 'patients', 'MF-7D1-OPTIN'), {
+        reminderOptIn: false,
+        reminderOptOutAt: serverTimestamp(),
+        reminderConsentSource: 'external-clinic',
+        reminderConsentByUid: USER_B_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: USER_B_UID,
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        status: 'revoked',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(staffDb, 'clinics', CLINIC_A, 'patients', 'MF-7D1-OPTIN'), {
+        reminderOptIn: false,
+        reminderOptOutAt: serverTimestamp(),
+        reminderConsentSource: 'revoked-staff',
+        reminderConsentByUid: STAFF_A_UID,
+        updatedAt: serverTimestamp(),
+        updatedByUid: STAFF_A_UID,
+      })
+    );
+  });
 });
+
 
 
 

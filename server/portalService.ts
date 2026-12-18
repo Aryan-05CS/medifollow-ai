@@ -1577,8 +1577,11 @@ export async function importPortalSubmission(
   );
   const doctorName = rawDoctorName.length >= 2 ? rawDoctorName : 'Clinic Physician';
 
+  const activityId = `ACT-${nowMs}-${crypto.randomBytes(3).toString('hex')}`;
+  const newPatientStatus = answers.contactRequested ? 'Contact Requested' : 'Awaiting Clinic Review';
+
   try {
-    // Atomic 4-document import batch matching firestore.rules cross-document invariants
+    // Atomic 6-document import batch matching firestore.rules cross-document invariants
     await rest.commitWrites(
       [
         {
@@ -1642,6 +1645,33 @@ export async function importPortalSubmission(
           currentDocument: subDoc.updateTime
             ? { updateTime: subDoc.updateTime }
             : { exists: true },
+        },
+        {
+          docPath: `clinics/${clinicId}/patients/${patientId}`,
+          fields: {
+            status: newPatientStatus,
+            updatedByUid: uid,
+          },
+          updateMaskFieldPaths: ['status', 'updatedByUid', 'updatedAt'],
+          serverTimestampFields: ['updatedAt'],
+          currentDocument: patientDoc.updateTime
+            ? { updateTime: patientDoc.updateTime }
+            : { exists: true },
+        },
+        {
+          docPath: `clinics/${clinicId}/activities/${activityId}`,
+          fields: {
+            id: activityId,
+            clinicId,
+            timestamp: submittedAtLabel,
+            type: 'check-in',
+            title: clampStr(`Imported portal check-in for ${patientName}`, 200),
+            detail: clampStr(`Check-In ${checkInId} · Feeling: ${answers.feeling} · Tasks: ${answers.completedCareTasks}`, 600),
+            patientId: clampStr(patientId, 64),
+            createdByUid: uid,
+          },
+          serverTimestampFields: ['createdAt'],
+          currentDocument: { exists: false },
         },
       ],
       idToken

@@ -129,6 +129,11 @@ export interface Patient {
   recordStatus?: PatientRecordStatus;
   archivedAt?: FirestoreTimestampLike | null;
   archivedByUid?: string | null;
+  reminderOptIn?: boolean;
+  reminderConsentAt?: FirestoreTimestampLike | null;
+  reminderConsentSource?: string | null;
+  reminderOptOutAt?: FirestoreTimestampLike | null;
+  reminderConsentByUid?: string | null;
   createdByUid?: string;
   createdAt?: FirestoreTimestampLike;
   updatedAt?: FirestoreTimestampLike;
@@ -137,16 +142,27 @@ export interface Patient {
 
 export interface Appointment {
   id: string;
+  clinicId?: string;
   patientId: string;
   patientName: string;
+  doctorId?: string;
   doctorName: string;
   date: string;
   time: string;
   type: FollowUpType;
   repeatFrequency: RepeatFrequency;
-  status: 'Scheduled' | 'Completed' | 'Overdue' | 'Cancelled';
+  status: 'Scheduled' | 'Completed' | 'Overdue' | 'Cancelled' | 'Missed' | 'Rescheduled';
   reminderStatus: ReminderStatus;
   notes: string;
+  createdByUid?: string;
+  createdAt?: FirestoreTimestampLike;
+  updatedAt?: FirestoreTimestampLike;
+  updatedByUid?: string;
+  completedAt?: string;
+  completedByUid?: string;
+  cancelledAt?: string;
+  cancelledByUid?: string;
+  cancellationReason?: string;
 }
 
 export interface CheckInSubmission {
@@ -295,10 +311,21 @@ export interface StaffDoctor {
   email: string;
 }
 
+export type ReminderLeadTime = '48h' | '24h' | 'due_today';
+
+export interface ClinicNotificationSettings {
+  upcomingReminders: boolean;
+  overdueAlerts: boolean;
+  contactRequestPriority: boolean;
+  checkInQueueDigest: boolean;
+}
+
 export interface ClinicSettings {
   clinicName: string;
   clinicLocation: string;
   clinicPhone: string;
+  timezone?: string;
+  reminderLeadTimes?: ReminderLeadTime[];
   primaryDoctor: {
     id: string;
     name: string;
@@ -308,11 +335,6 @@ export interface ClinicSettings {
     avatarUrl: string;
   };
   staffDoctors: StaffDoctor[];
-  notifications: {
-    upcomingReminders: boolean;
-    overdueAlerts: boolean;
-    contactRequestPriority: boolean;
-    checkInQueueDigest: boolean;
-  };
+  notifications: ClinicNotificationSettings;
   questionnaire: QuestionnaireQuestion[];
 }

@@ -187,6 +187,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidClinicTimezone(tz) {
+      return tz is string
+        && tz.size() >= 3
+        && tz.size() <= 80
+        && tz.matches('^[A-Za-z0-9_+\\-/]+$')
+        && (tz == 'UTC' || tz.matches('^[^/]+/.+$'));
+    }
+
+    function isValidReminderLeadTime(lt) {
+      return lt is string && lt in ['48h', '24h', 'due_today'];
+    }
+
+    function isValidReminderLeadTimes(list) {
+      return list is list
+        && list.size() <= 3
+        && (list.size() < 1 || isValidReminderLeadTime(list[0]))
+        && (list.size() < 2 || (isValidReminderLeadTime(list[1]) && list[1] != list[0]))
+        && (list.size() < 3 || (isValidReminderLeadTime(list[2]) && list[2] != list[0] && list[2] != list[1]));
+    }
+
     function isValidClinic(data, clinicId) {
       return data.keys().hasAll([
           'clinicId', 'ownerUid', 'clinicName', 'clinicLocation', 'clinicPhone',
@@ -194,6 +214,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'clinicId', 'ownerUid', 'clinicName', 'clinicLocation', 'clinicPhone',
+          'timezone', 'reminderLeadTimes',
           'primaryDoctor', 'staffDoctors', 'notifications', 'questionnaire', 'createdAt', 'updatedAt'
         ])
         && data.clinicId == clinicId
@@ -202,6 +223,8 @@ service cloud.firestore {
         && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
         && data.clinicLocation is string && data.clinicLocation.size() <= 160
         && data.clinicPhone is string && data.clinicPhone.size() <= 40
+        && (!('timezone' in data) || isValidClinicTimezone(data.timezone))
+        && (!('reminderLeadTimes' in data) || isValidReminderLeadTimes(data.reminderLeadTimes))
         && data.primaryDoctor is map
         && data.primaryDoctor.keys().hasAll(['id', 'name', 'role', 'specialty', 'email', 'avatarUrl'])
         && data.primaryDoctor.keys().hasOnly(['id', 'name', 'role', 'specialty', 'email', 'avatarUrl'])
@@ -250,7 +273,8 @@ service cloud.firestore {
           'id', 'clinicId', 'name', 'age', 'phone', 'email', 'careCategory',
           'assignedDoctorId', 'assignedDoctorName', 'lastAppointment', 'nextFollowUp',
           'status', 'preferredChannel', 'clinicNotes', 'createdByUid', 'createdAt', 'updatedAt',
-          'recordStatus', 'archivedAt', 'archivedByUid', 'updatedByUid'
+          'recordStatus', 'archivedAt', 'archivedByUid', 'updatedByUid',
+          'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid'
         ])
         && data.id == patientId
         && data.clinicId == clinicId
@@ -268,6 +292,11 @@ service cloud.firestore {
         && data.clinicNotes is list && data.clinicNotes.size() <= 25
         && (!('recordStatus' in data) || data.recordStatus in ['active', 'archived'])
         && (!('updatedByUid' in data) || isValidId(data.updatedByUid))
+        && (!('reminderOptIn' in data) || data.reminderOptIn is bool)
+        && (!('reminderConsentAt' in data) || data.reminderConsentAt == null || data.reminderConsentAt is timestamp)
+        && (!('reminderOptOutAt' in data) || data.reminderOptOutAt == null || data.reminderOptOutAt is timestamp)
+        && (!('reminderConsentSource' in data) || data.reminderConsentSource == null || (data.reminderConsentSource is string && data.reminderConsentSource.size() >= 1 && data.reminderConsentSource.size() <= 120))
+        && (!('reminderConsentByUid' in data) || data.reminderConsentByUid == null || isValidId(data.reminderConsentByUid))
         && (
           (
             (!('recordStatus' in data) || data.recordStatus == 'active')
@@ -287,6 +316,63 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function hasValidPatientConsentCreate(inc) {
+      return (!('reminderOptIn' in inc) || inc.reminderOptIn == false)
+        ? (
+          (!('reminderConsentAt' in inc) || inc.reminderConsentAt == null)
+          && (!('reminderOptOutAt' in inc) || inc.reminderOptOutAt == null)
+          && (!('reminderConsentByUid' in inc) || inc.reminderConsentByUid == null)
+        )
+        : (
+          'reminderConsentAt' in inc && inc.reminderConsentAt == request.time
+          && 'reminderConsentByUid' in inc && inc.reminderConsentByUid == request.auth.uid
+          && (!('reminderOptOutAt' in inc) || inc.reminderOptOutAt == null)
+        );
+    }
+
+    function hasValidPatientConsentUpdate(inc, ext) {
+      let affected = inc.diff(ext).affectedKeys();
+      let consentChanged = affected.hasAny([
+        'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid'
+      ]);
+      return !consentChanged || (
+        (!('reminderConsentByUid' in affected) || !('reminderConsentByUid' in inc) || inc.reminderConsentByUid == null || inc.reminderConsentByUid == request.auth.uid)
+        && (
+          ('reminderOptIn' in inc && inc.reminderOptIn == true)
+            ? (
+              existingPatientRecordStatus(ext) == 'active'
+              && (!('recordStatus' in inc) || inc.recordStatus == 'active')
+              && 'reminderConsentByUid' in inc && inc.reminderConsentByUid == request.auth.uid
+              && 'reminderConsentAt' in inc
+              && (
+                (!('reminderOptIn' in ext) || ext.reminderOptIn != true)
+                  ? inc.reminderConsentAt == request.time
+                  : ('reminderConsentAt' in ext && inc.reminderConsentAt == ext.reminderConsentAt)
+              )
+              && (!('reminderOptOutAt' in inc) || inc.reminderOptOutAt == null)
+            )
+            : (
+              (!('reminderOptIn' in inc) || inc.reminderOptIn == false)
+              && (
+                ('reminderOptIn' in ext && ext.reminderOptIn == true)
+                  ? (
+                    'reminderConsentByUid' in inc && inc.reminderConsentByUid == request.auth.uid
+                    && 'reminderOptOutAt' in inc && inc.reminderOptOutAt == request.time
+                  )
+                  : (
+                    (!('reminderOptOutAt' in affected) || !('reminderOptOutAt' in inc) || inc.reminderOptOutAt == null || inc.reminderOptOutAt == request.time)
+                  )
+              )
+              && (
+                !('reminderConsentAt' in ext)
+                  ? (!('reminderConsentAt' in inc) || inc.reminderConsentAt == null)
+                  : ('reminderConsentAt' in inc && inc.reminderConsentAt == ext.reminderConsentAt)
+              )
+            )
+        )
+      );
+    }
+
     function isValidAppointment(data, clinicId, appointmentId) {
       return data.keys().hasAll([
           'id', 'clinicId', 'patientId', 'patientName', 'doctorName', 'date', 'time',
@@ -294,25 +380,33 @@ service cloud.firestore {
           'createdByUid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'clinicId', 'patientId', 'patientName', 'doctorName', 'date', 'time',
+          'id', 'clinicId', 'patientId', 'patientName', 'doctorId', 'doctorName', 'date', 'time',
           'type', 'repeatFrequency', 'status', 'reminderStatus', 'notes',
-          'createdByUid', 'createdAt', 'updatedAt'
+          'createdByUid', 'createdAt', 'updatedAt', 'updatedByUid',
+          'completedAt', 'completedByUid', 'cancelledAt', 'cancelledByUid', 'cancellationReason'
         ])
         && data.id == appointmentId
         && data.clinicId == clinicId
         && isValidId(data.patientId)
         && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && (!('doctorId' in data) || isValidId(data.doctorId))
         && data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 120
         && data.date is string && data.date.size() >= 8 && data.date.size() <= 20
         && data.time is string && data.time.size() >= 3 && data.time.size() <= 20
         && data.type in ['Routine Follow-Up', 'A1C Lab Review', 'Care Plan Check-In', 'Annual Screening Coordination', 'Staff Phone Follow-Up']
         && data.repeatFrequency in ['One-time', 'Weekly', 'Bi-weekly', 'Monthly', 'Quarterly']
-        && data.status in ['Scheduled', 'Completed', 'Overdue', 'Cancelled']
+        && data.status in ['Scheduled', 'Completed', 'Overdue', 'Cancelled', 'Missed', 'Rescheduled']
         && data.reminderStatus in ['Scheduled', 'Sent', 'Pending', 'Not Configured']
         && data.notes is string && data.notes.size() <= 500
         && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('updatedByUid' in data) || isValidId(data.updatedByUid))
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 40))
+        && (!('completedByUid' in data) || isValidId(data.completedByUid))
+        && (!('cancelledAt' in data) || (data.cancelledAt is string && data.cancelledAt.size() <= 40))
+        && (!('cancelledByUid' in data) || isValidId(data.cancelledByUid))
+        && (!('cancellationReason' in data) || (data.cancellationReason is string && data.cancellationReason.size() <= 300));
     }
 
     function isValidCheckIn(data, clinicId, checkInId) {
@@ -838,7 +932,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'clinicName', 'clinicLocation', 'clinicPhone',
+          'clinicName', 'clinicLocation', 'clinicPhone', 'timezone', 'reminderLeadTimes',
           'primaryDoctor', 'staffDoctors', 'notifications', 'questionnaire', 'updatedAt'
         ]);
       allow delete: if false;
@@ -965,6 +1059,7 @@ service cloud.firestore {
           && isClinicMember(clinicId)
           && isValidPatient(incoming(), clinicId, patientId)
           && hasValidClinicNotes(incoming().clinicNotes)
+          && hasValidPatientConsentCreate(incoming())
           && (!('recordStatus' in incoming()) || incoming().recordStatus == 'active')
           && (!('archivedAt' in incoming()) || incoming().archivedAt == null)
           && (!('archivedByUid' in incoming()) || incoming().archivedByUid == null)
@@ -984,11 +1079,19 @@ service cloud.firestore {
           && (!('updatedByUid' in existing()) || 'updatedByUid' in incoming())
           && (!('updatedByUid' in incoming().diff(existing()).affectedKeys()) || ('updatedByUid' in incoming() && incoming().updatedByUid == request.auth.uid))
           && (!('clinicNotes' in incoming().diff(existing()).affectedKeys()) || isValidClinicNotesAppend(incoming().clinicNotes, existing().clinicNotes))
+          && hasValidPatientConsentUpdate(incoming(), existing())
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'age', 'phone', 'email', 'careCategory', 'assignedDoctorId',
               'assignedDoctorName', 'lastAppointment', 'nextFollowUp', 'status',
-              'preferredChannel', 'updatedAt', 'updatedByUid'
+              'preferredChannel', 'reminderOptIn', 'reminderConsentAt',
+              'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid',
+              'updatedAt', 'updatedByUid'
+            ])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource',
+              'reminderOptOutAt', 'reminderConsentByUid', 'updatedAt', 'updatedByUid'
             ])
             ||
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1048,11 +1151,15 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'patientName', 'doctorName', 'date', 'time', 'type', 'repeatFrequency',
-              'status', 'reminderStatus', 'notes', 'updatedAt'
+              'patientName', 'doctorId', 'doctorName', 'date', 'time', 'type', 'repeatFrequency',
+              'status', 'reminderStatus', 'notes', 'updatedAt', 'updatedByUid',
+              'completedAt', 'completedByUid', 'cancelledAt', 'cancelledByUid', 'cancellationReason'
             ])
             ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reminderStatus', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reminderStatus', 'updatedAt', 'updatedByUid',
+              'completedAt', 'completedByUid', 'cancelledAt', 'cancelledByUid', 'cancellationReason'
+            ])
           );
         allow delete: if isValidId(clinicId) && isValidId(appointmentId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
       }

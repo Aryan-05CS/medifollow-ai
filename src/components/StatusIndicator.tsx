@@ -9,7 +9,7 @@ import {
 import { FollowUpStatus, ReminderStatus } from '../types';
 
 interface StatusIndicatorProps {
-  status: FollowUpStatus | ReminderStatus | 'Scheduled' | 'Cancelled' | 'Reviewed';
+  status: FollowUpStatus | ReminderStatus | 'Scheduled' | 'Cancelled' | 'Reviewed' | 'Missed' | 'Rescheduled';
 }
 
 export const StatusIndicator: React.FC<StatusIndicatorProps> = ({ status }) => {

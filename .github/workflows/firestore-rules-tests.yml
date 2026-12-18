@@ -52,7 +52,7 @@ jobs:
         run: npm run lint
 
       - name: Run Client, Sanitization & Portal Security Tests
-        run: npx tsx --test tests/securityVerification.test.ts tests/portalSecurity.test.ts tests/phase2PortalBackend.test.ts tests/phase3PortalFrontend.test.ts tests/phase4SecurityAudit.test.ts tests/phase5PortalImport.test.ts tests/phase5BPortalReviewFrontend.test.ts tests/phase6StaffManagement.test.ts tests/phase6B1PatientHardening.test.ts tests/phase6B2PatientSecurity.test.ts
+        run: npx tsx --test tests/*.test.ts
 
       - name: Run Firestore Security Rules Emulator Tests
         run: firebase emulators:exec --project demo-medifollow-audit --only firestore "npx tsx --test firestore.rules.test.ts"

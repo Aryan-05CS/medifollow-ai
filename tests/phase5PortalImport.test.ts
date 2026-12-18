@@ -755,9 +755,9 @@ describe('Phase 5A Backend: Clinician Submission Import & Dismissal', () => {
             currentDocument?: { exists?: boolean; updateTime?: string };
           }>;
         };
-        assert.equal(commitBody.writes.length, 4);
+        assert.equal(commitBody.writes.length, 6);
 
-        const [chkWrite, invWrite, pubWrite, subWrite] = commitBody.writes;
+        const [chkWrite, invWrite, pubWrite, subWrite, patientWrite, activityWrite] = commitBody.writes;
         assert.ok(chkWrite.update.name.endsWith(`/clinics/${base.clinicId}/checkIns/${json.checkInId}`));
         assert.deepEqual(chkWrite.currentDocument, { exists: false });
         assert.equal(chkWrite.update.fields.source.stringValue, 'patient-portal');
@@ -818,6 +818,15 @@ describe('Phase 5A Backend: Clinician Submission Import & Dismissal', () => {
           ['importedAt']
         );
         assert.deepEqual(subWrite.currentDocument, { updateTime: '2026-12-16T08:45:00.000Z' });
+
+        assert.ok(patientWrite.update.name.endsWith(`/clinics/${base.clinicId}/patients/${base.patientId}`));
+        assert.equal(patientWrite.update.fields.status.stringValue, 'Contact Requested');
+        assert.equal(patientWrite.update.fields.updatedByUid.stringValue, base.uid);
+        assert.deepEqual(patientWrite.updateMask?.fieldPaths, ['status', 'updatedByUid', 'updatedAt']);
+
+        assert.ok(activityWrite.update.name.includes(`/clinics/${base.clinicId}/activities/`));
+        assert.equal(activityWrite.update.fields.type.stringValue, 'check-in');
+        assert.equal(activityWrite.update.fields.patientId.stringValue, base.patientId);
       }
     );
   });

@@ -1,13 +1,19 @@
 import {
+  DocumentData,
+  QueryConstraint,
+  QueryDocumentSnapshot,
   collection,
   deleteField,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
@@ -21,6 +27,10 @@ import {
   FollowUpStatus,
   Patient,
 } from '../types';
+import {
+  DEFAULT_PATIENT_PAGE_SIZE,
+  type PatientPageResult,
+} from '../utils/patientPagination';
 import {
   initialActivity,
   initialAppointments,
@@ -43,6 +53,16 @@ import {
   buildCreatePatientPayload,
   buildRestorePatientPayload,
 } from '../utils/patientHelpers';
+import {
+  DEFAULT_CLINIC_TIMEZONE,
+  DEFAULT_REMINDER_LEAD_TIMES,
+  buildPatientReminderConsentUpdatePayload,
+  normalizeClinicSettings,
+  normalizeReminderConsentSource,
+  resolveClinicTimezone,
+  resolveReminderLeadTimes,
+  validateClinicReminderSettingsInput,
+} from '../utils/reminderPreferences';
 
 export { sanitizeId, sanitizeClinicNotes, sanitizeCustomAnswers };
 
@@ -79,15 +99,20 @@ export async function fetchClinicWorkspaceContext(
     const data = snap.data();
     return {
       ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : '',
-      settings: {
+      settings: normalizeClinicSettings({
         clinicName: data.clinicName,
         clinicLocation: data.clinicLocation,
         clinicPhone: data.clinicPhone,
+        timezone:
+          typeof data.timezone === 'string'
+            ? resolveClinicTimezone(data.timezone)
+            : DEFAULT_CLINIC_TIMEZONE,
+        reminderLeadTimes: resolveReminderLeadTimes(data.reminderLeadTimes),
         primaryDoctor: data.primaryDoctor,
         staffDoctors: data.staffDoctors,
         notifications: data.notifications,
         questionnaire: data.questionnaire,
-      },
+      }),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -135,6 +160,8 @@ export async function createClinicWorkspace(params: {
   const settingsPayload: ClinicSettings = {
     ...initialSettings,
     clinicName: clampStr(clinicName, 120),
+    timezone: resolveClinicTimezone(initialSettings.timezone),
+    reminderLeadTimes: resolveReminderLeadTimes(initialSettings.reminderLeadTimes),
     primaryDoctor: {
       ...initialSettings.primaryDoctor,
       name: role === 'clinician' ? displayName : initialSettings.primaryDoctor.name,
@@ -155,6 +182,8 @@ export async function createClinicWorkspace(params: {
     clinicName: settingsPayload.clinicName,
     clinicLocation: clampStr(settingsPayload.clinicLocation, 160),
     clinicPhone: clampStr(settingsPayload.clinicPhone, 40),
+    timezone: settingsPayload.timezone ?? DEFAULT_CLINIC_TIMEZONE,
+    reminderLeadTimes: settingsPayload.reminderLeadTimes ?? [...DEFAULT_REMINDER_LEAD_TIMES],
     primaryDoctor: settingsPayload.primaryDoctor,
     staffDoctors: settingsPayload.staffDoctors.slice(0, 15),
     notifications: settingsPayload.notifications,
@@ -293,6 +322,60 @@ export async function resetClinicSampleRecords(
   await seedClinicSampleRecords(clinicId, uid);
 }
 
+export const PATIENT_PAGE_SIZE = DEFAULT_PATIENT_PAGE_SIZE;
+
+export type PatientFirestoreCursor = QueryDocumentSnapshot<DocumentData>;
+
+export async function fetchPatientsPage(params: {
+  clinicId: string;
+  pageSize?: number;
+  cursor?: PatientFirestoreCursor | null;
+}): Promise<PatientPageResult<PatientFirestoreCursor>> {
+  const path = `clinics/${params.clinicId}/patients`;
+  const pageSize = Math.min(
+    Math.max(1, params.pageSize ?? PATIENT_PAGE_SIZE),
+    100
+  );
+  const constraints: QueryConstraint[] = [
+    where('clinicId', '==', params.clinicId),
+    orderBy(documentId()),
+  ];
+  if (params.cursor) {
+    constraints.push(startAfter(params.cursor));
+  }
+  constraints.push(limit(pageSize + 1));
+
+  try {
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const patients = pageDocs.map((d) => d.data() as Patient);
+    const nextCursor =
+      hasMore && pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+    return {
+      patients,
+      hasMore,
+      nextCursor,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchPatientById(
+  clinicId: string,
+  patientId: string
+): Promise<Patient | null> {
+  const path = `clinics/${clinicId}/patients/${patientId}`;
+  try {
+    const snap = await getDoc(doc(db, 'clinics', clinicId, 'patients', patientId));
+    if (!snap.exists()) return null;
+    return snap.data() as Patient;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 export interface AtomicActivityOptions {
   uid?: string;
   activity?: ActivityItem;
@@ -370,7 +453,9 @@ export async function updatePatientDoc(
   updated: Patient,
   relatedAppointments: Appointment[],
   relatedCheckIns: CheckInSubmission[],
-  options?: AtomicActivityOptions
+  options?: AtomicActivityOptions & {
+    previousReminderOptIn?: boolean;
+  }
 ): Promise<void> {
   const batch = writeBatch(db);
   const patientRef = doc(db, 'clinics', clinicId, 'patients', updated.id);
@@ -389,8 +474,24 @@ export async function updatePatientDoc(
     preferredChannel: updated.preferredChannel,
     updatedAt: serverTimestamp(),
   };
+
   if (options?.uid) {
     patientUpdatePayload.updatedByUid = options.uid;
+    const prevOptIn = options.previousReminderOptIn === true;
+    const nextOptIn = updated.reminderOptIn === true;
+    if (nextOptIn !== prevOptIn) {
+      const consentPayload = buildPatientReminderConsentUpdatePayload({
+        optIn: nextOptIn,
+        uid: options.uid,
+        source:
+          normalizeReminderConsentSource(updated.reminderConsentSource) ??
+          'patient-edit-modal',
+        timestampValue: serverTimestamp(),
+        existingRecordStatus: updated.recordStatus,
+        existingConsentAt: updated.reminderConsentAt,
+      });
+      Object.assign(patientUpdatePayload, consentPayload);
+    }
   }
 
   batch.update(patientRef, patientUpdatePayload);
@@ -541,7 +642,7 @@ export async function updateAppointmentDoc(
   const batch = writeBatch(db);
   const aptRef = doc(db, 'clinics', clinicId, 'appointments', apt.id);
 
-  batch.update(aptRef, {
+  const aptUpdatePayload: Record<string, unknown> = {
     patientName: clampStr(apt.patientName, 120),
     doctorName: clampStr(apt.doctorName, 120),
     date: clampStr(apt.date, 20),
@@ -552,7 +653,30 @@ export async function updateAppointmentDoc(
     reminderStatus: apt.reminderStatus,
     notes: clampStr(apt.notes, 500),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (apt.doctorId) {
+    aptUpdatePayload.doctorId = clampStr(apt.doctorId, 64);
+  }
+  if (options?.uid) {
+    aptUpdatePayload.updatedByUid = options.uid;
+  }
+  if (apt.completedAt) {
+    aptUpdatePayload.completedAt = clampStr(apt.completedAt, 40);
+  }
+  if (apt.completedByUid) {
+    aptUpdatePayload.completedByUid = clampStr(apt.completedByUid, 128);
+  }
+  if (apt.cancelledAt) {
+    aptUpdatePayload.cancelledAt = clampStr(apt.cancelledAt, 40);
+  }
+  if (apt.cancelledByUid) {
+    aptUpdatePayload.cancelledByUid = clampStr(apt.cancelledByUid, 128);
+  }
+  if (apt.cancellationReason) {
+    aptUpdatePayload.cancellationReason = clampStr(apt.cancellationReason, 300);
+  }
+
+  batch.update(aptRef, aptUpdatePayload);
 
   if (patientSync) {
     const patientRef = doc(db, 'clinics', clinicId, 'patients', patientSync.patientId);
@@ -899,16 +1023,70 @@ export async function createActivityDoc(
   }
 }
 
+export async function updatePatientReminderConsentDoc(
+  clinicId: string,
+  uid: string,
+  patient: Patient,
+  optIn: boolean,
+  source?: string | null,
+  activity?: ActivityItem
+): Promise<void> {
+  const path = `clinics/${clinicId}/patients/${patient.id}`;
+  const batch = writeBatch(db);
+  batch.update(
+    doc(db, 'clinics', clinicId, 'patients', patient.id),
+    buildPatientReminderConsentUpdatePayload({
+      optIn,
+      uid,
+      source: source ?? 'patient-profile',
+      timestampValue: serverTimestamp(),
+      existingRecordStatus: patient.recordStatus,
+      existingConsentAt: patient.reminderConsentAt,
+    })
+  );
+
+  if (activity) {
+    batch.set(
+      doc(db, 'clinics', clinicId, 'activities', activity.id),
+      buildActivityWritePayload({
+        clinicId,
+        uid,
+        activity: { ...activity, patientId: activity.patientId ?? patient.id },
+        timestampValue: serverTimestamp(),
+      })
+    );
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function updateClinicSettingsDoc(
   clinicId: string,
   settings: ClinicSettings
 ): Promise<void> {
   const path = `clinics/${clinicId}`;
+  const resolvedTimezone = resolveClinicTimezone(settings.timezone);
+  const resolvedLeadTimes = resolveReminderLeadTimes(settings.reminderLeadTimes);
+  const validationErrors = validateClinicReminderSettingsInput({
+    timezone: settings.timezone ?? resolvedTimezone,
+    reminderLeadTimes: settings.reminderLeadTimes ?? resolvedLeadTimes,
+    notifications: settings.notifications,
+  });
+  if (Object.keys(validationErrors).length > 0) {
+    throw new Error(Object.values(validationErrors)[0]);
+  }
+
   try {
     await updateDoc(doc(db, 'clinics', clinicId), {
       clinicName: clampStr(settings.clinicName, 120),
       clinicLocation: clampStr(settings.clinicLocation, 160),
       clinicPhone: clampStr(settings.clinicPhone, 40),
+      timezone: resolvedTimezone,
+      reminderLeadTimes: resolvedLeadTimes,
       primaryDoctor: {
         id: clampStr(settings.primaryDoctor.id, 64),
         name: clampStr(settings.primaryDoctor.name, 120),

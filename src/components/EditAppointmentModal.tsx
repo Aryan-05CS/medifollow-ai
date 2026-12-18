@@ -166,6 +166,8 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
                 <option value="Completed">Completed</option>
                 <option value="Overdue">Overdue</option>
                 <option value="Cancelled">Cancelled</option>
+                <option value="Missed">Missed</option>
+                <option value="Rescheduled">Rescheduled</option>
               </select>
             </div>
           </div>

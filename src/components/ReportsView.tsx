@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Download, Eye, Printer } from 'lucide-react';
 import { Appointment, CheckInSubmission, Patient, StaffDoctor } from '../types';
 import { TODAY_ISO } from '../data/mockData';
+import { getClinicTodayIso } from '../utils/reminderPreferences';
 import { escapeCsvCell } from '../utils/sanitization';
 import { StatusIndicator } from './StatusIndicator';
 
@@ -11,6 +12,8 @@ interface ReportsViewProps {
   appointments: Appointment[];
   checkIns: CheckInSubmission[];
   doctors: StaffDoctor[];
+  clinicTimezone?: string;
+  todayIso?: string;
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -19,7 +22,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   appointments,
   checkIns,
   doctors,
+  clinicTimezone,
+  todayIso,
 }) => {
+  const activeTodayIso =
+    todayIso ?? (clinicTimezone ? getClinicTodayIso(clinicTimezone) : TODAY_ISO);
   const [doctorFilter, setDoctorFilter] = useState<string>('All');
   const [showPrintPreview, setShowPrintPreview] = useState(false);
 
@@ -70,7 +77,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `medifollow-sample-report-${TODAY_ISO}.csv`);
+    link.setAttribute('download', `medifollow-sample-report-${activeTodayIso}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -201,7 +208,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </h2>
           </div>
           <div className="text-right text-xs text-slate-500 font-mono tabular-nums">
-            <div>Generated: {TODAY_ISO}</div>
+            <div>
+              Generated: {activeTodayIso}
+              {clinicTimezone ? ` (${clinicTimezone})` : ''}
+            </div>
             <div>Scope: {doctorFilter} · Sample Data</div>
           </div>
         </div>

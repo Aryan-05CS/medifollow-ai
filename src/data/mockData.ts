@@ -43,6 +43,8 @@ export const initialSettings: ClinicSettings = {
       email: 'h.morales@harborview-sample.org',
     },
   ],
+  timezone: 'Asia/Kolkata',
+  reminderLeadTimes: ['48h', '24h', 'due_today'],
   notifications: {
     upcomingReminders: true,
     overdueAlerts: true,

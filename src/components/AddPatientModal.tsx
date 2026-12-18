@@ -6,13 +6,21 @@ import {
   PATIENT_EMAIL_MAX_LEN,
   PATIENT_NAME_MAX_LEN,
   PATIENT_PHONE_MAX_LEN,
+  isPatientArchived,
   resolveAssignedDoctorForForm,
   validatePatientFormInput,
 } from '../utils/patientHelpers';
+import {
+  addDaysToIsoDate,
+  getClinicTodayIso,
+  isPatientReminderOptedIn,
+} from '../utils/reminderPreferences';
 
 interface AddPatientModalProps {
   isOpen: boolean;
   editingPatient?: Patient | null;
+  clinicTimezone?: string;
+  todayIso?: string;
   onClose: () => void;
   doctors: StaffDoctor[];
   onAddPatient: (patient: Omit<Patient, 'id' | 'clinicNotes'>) => void;
@@ -22,23 +30,30 @@ interface AddPatientModalProps {
 export const AddPatientModal: React.FC<AddPatientModalProps> = ({
   isOpen,
   editingPatient,
+  clinicTimezone,
+  todayIso,
   onClose,
   doctors,
   onAddPatient,
   onUpdatePatient,
 }) => {
+  const activeTodayIso =
+    todayIso ?? (clinicTimezone ? getClinicTodayIso(clinicTimezone) : TODAY_ISO);
+  const defaultNextFollowUpIso = addDaysToIsoDate(activeTodayIso, 14);
+
   const [name, setName] = useState('');
   const [age, setAge] = useState('45');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [careCategory, setCareCategory] = useState<CareCategory>('Type 2 Diabetes Care');
   const [doctorId, setDoctorId] = useState(doctors[0]?.id ?? '');
-  const [lastAppointment, setLastAppointment] = useState(TODAY_ISO);
-  const [nextFollowUp, setNextFollowUp] = useState('2026-12-29');
+  const [lastAppointment, setLastAppointment] = useState(activeTodayIso);
+  const [nextFollowUp, setNextFollowUp] = useState(defaultNextFollowUpIso);
   const [statusOverride, setStatusOverride] = useState<FollowUpStatus>('Upcoming');
   const [preferredChannel, setPreferredChannel] = useState<'Phone' | 'Portal' | 'SMS Reminder'>(
     'Phone'
   );
+  const [reminderOptIn, setReminderOptIn] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -55,6 +70,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
       setNextFollowUp(editingPatient.nextFollowUp ?? '');
       setStatusOverride(editingPatient.status);
       setPreferredChannel(editingPatient.preferredChannel);
+      setReminderOptIn(isPatientReminderOptedIn(editingPatient));
     } else {
       setName('');
       setAge('45');
@@ -62,12 +78,13 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
       setEmail('');
       setCareCategory('Type 2 Diabetes Care');
       setDoctorId(doctors[0]?.id ?? '');
-      setLastAppointment(TODAY_ISO);
-      setNextFollowUp('2026-12-29');
+      setLastAppointment(activeTodayIso);
+      setNextFollowUp(defaultNextFollowUpIso);
       setStatusOverride('Upcoming');
       setPreferredChannel('Phone');
+      setReminderOptIn(false);
     }
-  }, [isOpen, editingPatient, doctors]);
+  }, [isOpen, editingPatient, doctors, activeTodayIso, defaultNextFollowUpIso]);
 
   if (!isOpen) return null;
 
@@ -122,6 +139,9 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
     const resolvedEmail = email.trim();
 
     if (editingPatient && onUpdatePatient) {
+      const archived = isPatientArchived(editingPatient);
+      const nextOptIn = archived ? isPatientReminderOptedIn(editingPatient) : reminderOptIn;
+      const optInChanged = nextOptIn !== isPatientReminderOptedIn(editingPatient);
       onUpdatePatient({
         ...editingPatient,
         name: trimmedName,
@@ -135,6 +155,14 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
         nextFollowUp: nextFollowUp.trim() || null,
         status: statusOverride,
         preferredChannel,
+        reminderOptIn: nextOptIn,
+        ...(optInChanged
+          ? {
+              reminderConsentSource: nextOptIn
+                ? 'patient-edit-modal'
+                : 'patient-edit-modal-opt-out',
+            }
+          : {}),
       });
       onClose();
       return;
@@ -142,7 +170,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
 
     const cleanNextFollowUp = nextFollowUp.trim() || null;
     const status: FollowUpStatus = cleanNextFollowUp
-      ? cleanNextFollowUp < TODAY_ISO
+      ? cleanNextFollowUp < activeTodayIso
         ? 'Overdue'
         : 'Upcoming'
       : 'Completed';
@@ -159,12 +187,15 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
       nextFollowUp: cleanNextFollowUp,
       status,
       preferredChannel,
+      reminderOptIn,
+      reminderConsentSource: reminderOptIn ? 'patient-registration' : null,
     });
 
     onClose();
   };
 
   const isEditing = Boolean(editingPatient);
+  const editingArchived = Boolean(editingPatient && isPatientArchived(editingPatient));
 
   return (
     <div
@@ -419,6 +450,30 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
               </select>
             </div>
           )}
+
+          {/* Explicit External Reminder Consent (never preselected or inferred from Preferred Channel) */}
+          <div className="p-3.5 border border-slate-200 rounded-lg bg-slate-50/70 space-y-1.5">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reminderOptIn}
+                disabled={editingArchived}
+                onChange={(e) => setReminderOptIn(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 disabled:opacity-60"
+              />
+              <span className="text-xs text-slate-800">
+                <span className="font-semibold block">
+                  External Appointment Reminder Consent (Opt-In)
+                </span>
+                <span className="text-[11px] text-slate-500 block mt-0.5">
+                  Patient explicitly opted in to receive future external appointment reminders. Preferred Channel alone does not grant reminder consent.
+                  {editingArchived
+                    ? ' Archived records cannot be opted into external reminders.'
+                    : ''}
+                </span>
+              </span>
+            </label>
+          </div>
 
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
             <button
