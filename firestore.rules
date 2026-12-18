@@ -53,12 +53,16 @@ service cloud.firestore {
         && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
     }
 
+    function isActiveMemberDoc(memberDoc, clinicId) {
+      return memberDoc.data.status == 'active' && memberDoc.data.clinicId == clinicId;
+    }
+
     function isClinicMember(clinicId) {
+      let path = /databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid);
       return isSignedIn()
         && isValidId(clinicId)
-        && exists(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid))
-        && get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.status == 'active'
-        && get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.clinicId == clinicId;
+        && exists(path)
+        && isActiveMemberDoc(get(path), clinicId);
     }
 
     function isClinicOwner(clinicId) {
@@ -66,12 +70,20 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid;
     }
 
-    function isClinicOwnerOrClinician(clinicId) {
-      return isClinicMember(clinicId)
+    function isClinicOwnerOrClinicianDoc(memberDoc, clinicId) {
+      return isActiveMemberDoc(memberDoc, clinicId)
         && (
-          get(/databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid)).data.role == 'clinician'
+          memberDoc.data.role == 'clinician'
           || get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid
         );
+    }
+
+    function isClinicOwnerOrClinician(clinicId) {
+      let path = /databases/$(database)/documents/clinics/$(clinicId)/members/$(request.auth.uid);
+      return isSignedIn()
+        && isValidId(clinicId)
+        && exists(path)
+        && isClinicOwnerOrClinicianDoc(get(path), clinicId);
     }
 
     function existingPatientRecordStatus(ext) {
@@ -93,32 +105,33 @@ service cloud.firestore {
     }
 
     function hasValidClinicNotes(notes) {
+      let n = notes.size();
       return notes is list
-        && notes.size() <= 25
-        && (notes.size() < 1 || isValidClinicNote(notes[0]))
-        && (notes.size() < 2 || isValidClinicNote(notes[1]))
-        && (notes.size() < 3 || isValidClinicNote(notes[2]))
-        && (notes.size() < 4 || isValidClinicNote(notes[3]))
-        && (notes.size() < 5 || isValidClinicNote(notes[4]))
-        && (notes.size() < 6 || isValidClinicNote(notes[5]))
-        && (notes.size() < 7 || isValidClinicNote(notes[6]))
-        && (notes.size() < 8 || isValidClinicNote(notes[7]))
-        && (notes.size() < 9 || isValidClinicNote(notes[8]))
-        && (notes.size() < 10 || isValidClinicNote(notes[9]))
-        && (notes.size() < 11 || isValidClinicNote(notes[10]))
-        && (notes.size() < 12 || isValidClinicNote(notes[11]))
-        && (notes.size() < 13 || isValidClinicNote(notes[12]))
-        && (notes.size() < 14 || isValidClinicNote(notes[13]))
-        && (notes.size() < 15 || isValidClinicNote(notes[14]))
-        && (notes.size() < 16 || isValidClinicNote(notes[15]))
-        && (notes.size() < 17 || isValidClinicNote(notes[16]))
-        && (notes.size() < 18 || isValidClinicNote(notes[17]))
-        && (notes.size() < 19 || isValidClinicNote(notes[18]))
-        && (notes.size() < 20 || isValidClinicNote(notes[19]))
-        && (notes.size() < 21 || isValidClinicNote(notes[20]))
-        && (notes.size() < 22 || isValidClinicNote(notes[21]))
-        && (notes.size() < 23 || isValidClinicNote(notes[22]))
-        && (notes.size() < 24 || isValidClinicNote(notes[23]))
+        && n <= 25
+        && (n < 1 || isValidClinicNote(notes[0]))
+        && (n < 2 || isValidClinicNote(notes[1]))
+        && (n < 3 || isValidClinicNote(notes[2]))
+        && (n < 4 || isValidClinicNote(notes[3]))
+        && (n < 5 || isValidClinicNote(notes[4]))
+        && (n < 6 || isValidClinicNote(notes[5]))
+        && (n < 7 || isValidClinicNote(notes[6]))
+        && (n < 8 || isValidClinicNote(notes[7]))
+        && (n < 9 || isValidClinicNote(notes[8]))
+        && (n < 10 || isValidClinicNote(notes[9]))
+        && (n < 11 || isValidClinicNote(notes[10]))
+        && (n < 12 || isValidClinicNote(notes[11]))
+        && (n < 13 || isValidClinicNote(notes[12]))
+        && (n < 14 || isValidClinicNote(notes[13]))
+        && (n < 15 || isValidClinicNote(notes[14]))
+        && (n < 16 || isValidClinicNote(notes[15]))
+        && (n < 17 || isValidClinicNote(notes[16]))
+        && (n < 18 || isValidClinicNote(notes[17]))
+        && (n < 19 || isValidClinicNote(notes[18]))
+        && (n < 20 || isValidClinicNote(notes[19]))
+        && (n < 21 || isValidClinicNote(notes[20]))
+        && (n < 22 || isValidClinicNote(notes[21]))
+        && (n < 23 || isValidClinicNote(notes[22]))
+        && (n < 24 || isValidClinicNote(notes[23]))
         && (notes.size() < 25 || isValidClinicNote(notes[24]));
     }
 
@@ -140,7 +153,7 @@ service cloud.firestore {
 
     function isValidStaffDoctor(doc) {
       return doc is map
-        && doc.keys().hasAll(['id', 'name', 'role', 'specialty', 'email'])
+        && doc.size() == 5
         && doc.keys().hasOnly(['id', 'name', 'role', 'specialty', 'email'])
         && doc.id is string && doc.id.size() >= 1 && doc.id.size() <= 64
         && doc.name is string && doc.name.size() >= 1 && doc.name.size() <= 120
@@ -151,7 +164,7 @@ service cloud.firestore {
 
     function isValidQuestion(q) {
       return q is map
-        && q.keys().hasAll(['id', 'prompt', 'fieldKey', 'enabled', 'required'])
+        && q.size() == 5
         && q.keys().hasOnly(['id', 'prompt', 'fieldKey', 'enabled', 'required'])
         && q.id is string && q.id.size() >= 1 && q.id.size() <= 64
         && q.prompt is string && q.prompt.size() >= 1 && q.prompt.size() <= 300
@@ -200,51 +213,72 @@ service cloud.firestore {
     }
 
     function isValidReminderLeadTimes(list) {
+      let n = list.size();
       return list is list
-        && list.size() <= 3
-        && (list.size() < 1 || isValidReminderLeadTime(list[0]))
-        && (list.size() < 2 || (isValidReminderLeadTime(list[1]) && list[1] != list[0]))
-        && (list.size() < 3 || (isValidReminderLeadTime(list[2]) && list[2] != list[0] && list[2] != list[1]));
+        && n <= 3
+        && (n < 1 || isValidReminderLeadTime(list[0]))
+        && (n < 2 || (isValidReminderLeadTime(list[1]) && list[1] != list[0]))
+        && (n < 3 || (isValidReminderLeadTime(list[2]) && list[2] != list[0] && list[2] != list[1]));
+    }
+
+    function isValidPrimaryDoctor(pd) {
+      return pd is map
+        && pd.size() == 6
+        && pd.keys().hasOnly(['id', 'name', 'role', 'specialty', 'email', 'avatarUrl'])
+        && pd.id is string && pd.id.size() >= 1 && pd.id.size() <= 64
+        && pd.name is string && pd.name.size() >= 1 && pd.name.size() <= 120
+        && pd.role is string && pd.role.size() <= 120
+        && pd.specialty is string && pd.specialty.size() <= 160
+        && pd.email is string && pd.email.size() <= 160
+        && pd.avatarUrl is string && pd.avatarUrl.size() <= 300;
+    }
+
+    function isValidClinicNotifications(notif) {
+      return notif is map
+        && notif.size() == 4
+        && notif.keys().hasOnly(['upcomingReminders', 'overdueAlerts', 'contactRequestPriority', 'checkInQueueDigest'])
+        && notif.upcomingReminders is bool
+        && notif.overdueAlerts is bool
+        && notif.contactRequestPriority is bool
+        && notif.checkInQueueDigest is bool;
     }
 
     function isValidClinic(data, clinicId) {
-      return data.keys().hasAll([
+      let keys = data.keys();
+      return keys.hasAll([
           'clinicId', 'ownerUid', 'clinicName', 'clinicLocation', 'clinicPhone',
           'primaryDoctor', 'staffDoctors', 'notifications', 'questionnaire', 'createdAt', 'updatedAt'
         ])
-        && data.keys().hasOnly([
+        && keys.hasOnly([
           'clinicId', 'ownerUid', 'clinicName', 'clinicLocation', 'clinicPhone',
           'timezone', 'reminderLeadTimes',
           'primaryDoctor', 'staffDoctors', 'notifications', 'questionnaire', 'createdAt', 'updatedAt'
         ])
         && data.clinicId == clinicId
-        && isValidId(data.clinicId) && data.clinicId.size() >= 3 && data.clinicId.size() <= 64
+        && data.clinicId.size() >= 3 && data.clinicId.size() <= 64
         && isValidId(data.ownerUid)
         && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
         && data.clinicLocation is string && data.clinicLocation.size() <= 160
         && data.clinicPhone is string && data.clinicPhone.size() <= 40
         && (!('timezone' in data) || isValidClinicTimezone(data.timezone))
         && (!('reminderLeadTimes' in data) || isValidReminderLeadTimes(data.reminderLeadTimes))
-        && data.primaryDoctor is map
-        && data.primaryDoctor.keys().hasAll(['id', 'name', 'role', 'specialty', 'email', 'avatarUrl'])
-        && data.primaryDoctor.keys().hasOnly(['id', 'name', 'role', 'specialty', 'email', 'avatarUrl'])
-        && data.primaryDoctor.id is string && data.primaryDoctor.id.size() >= 1 && data.primaryDoctor.id.size() <= 64
-        && data.primaryDoctor.name is string && data.primaryDoctor.name.size() >= 1 && data.primaryDoctor.name.size() <= 120
-        && data.primaryDoctor.role is string && data.primaryDoctor.role.size() <= 120
-        && data.primaryDoctor.specialty is string && data.primaryDoctor.specialty.size() <= 160
-        && data.primaryDoctor.email is string && data.primaryDoctor.email.size() <= 160
-        && data.primaryDoctor.avatarUrl is string && data.primaryDoctor.avatarUrl.size() <= 300
+        && isValidPrimaryDoctor(data.primaryDoctor)
         && data.staffDoctors is list && data.staffDoctors.size() >= 1 && data.staffDoctors.size() <= 15 && isValidStaffDoctor(data.staffDoctors[0])
-        && data.notifications is map
-        && data.notifications.keys().hasAll(['upcomingReminders', 'overdueAlerts', 'contactRequestPriority', 'checkInQueueDigest'])
-        && data.notifications.keys().hasOnly(['upcomingReminders', 'overdueAlerts', 'contactRequestPriority', 'checkInQueueDigest'])
-        && data.notifications.upcomingReminders is bool
-        && data.notifications.overdueAlerts is bool
-        && data.notifications.contactRequestPriority is bool
-        && data.notifications.checkInQueueDigest is bool
+        && isValidClinicNotifications(data.notifications)
         && data.questionnaire is list && data.questionnaire.size() >= 1 && data.questionnaire.size() <= 15 && isValidQuestion(data.questionnaire[0])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function hasValidClinicUpdateFields(inc, ext) {
+      return inc.clinicId == ext.clinicId
+        && inc.ownerUid == ext.ownerUid
+        && inc.createdAt == ext.createdAt
+        && inc.updatedAt == request.time
+        && inc.diff(ext).affectedKeys().hasOnly([
+          'clinicName', 'clinicLocation', 'clinicPhone', 'timezone', 'reminderLeadTimes',
+          'primaryDoctor', 'staffDoctors', 'notifications', 'questionnaire', 'updatedAt'
+        ]);
     }
 
     function isValidClinicMember(data, clinicId, memberId) {
@@ -263,13 +297,23 @@ service cloud.firestore {
         && (!('invitationId' in data) || isValidId(data.invitationId));
     }
 
-    function isValidPatient(data, clinicId, patientId) {
-      return data.keys().hasAll([
+    function hasValidPatientRecordState(data) {
+      return (!('recordStatus' in data) || data.recordStatus == 'active')
+        ? ((!('archivedAt' in data) || data.archivedAt == null)
+          && (!('archivedByUid' in data) || data.archivedByUid == null))
+        : (data.recordStatus == 'archived'
+          && 'archivedAt' in data && data.archivedAt is timestamp
+          && 'archivedByUid' in data && isValidId(data.archivedByUid));
+    }
+
+    function isValidPatientShape(data, clinicId, patientId) {
+      let keys = data.keys();
+      return keys.hasAll([
           'id', 'clinicId', 'name', 'age', 'phone', 'email', 'careCategory',
           'assignedDoctorId', 'assignedDoctorName', 'lastAppointment', 'nextFollowUp',
           'status', 'preferredChannel', 'clinicNotes', 'createdByUid', 'createdAt', 'updatedAt'
         ])
-        && data.keys().hasOnly([
+        && keys.hasOnly([
           'id', 'clinicId', 'name', 'age', 'phone', 'email', 'careCategory',
           'assignedDoctorId', 'assignedDoctorName', 'lastAppointment', 'nextFollowUp',
           'status', 'preferredChannel', 'clinicNotes', 'createdByUid', 'createdAt', 'updatedAt',
@@ -278,7 +322,13 @@ service cloud.firestore {
         ])
         && data.id == patientId
         && data.clinicId == clinicId
-        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPatientProfileFields(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && data.age is int && data.age >= 1 && data.age <= 120
         && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 40
         && data.email is string && data.email.size() <= 160
@@ -289,31 +339,44 @@ service cloud.firestore {
         && (data.nextFollowUp == null || (data.nextFollowUp is string && data.nextFollowUp.size() <= 20))
         && data.status in ['Upcoming', 'Completed', 'Overdue', 'Contact Requested', 'Awaiting Clinic Review']
         && data.preferredChannel in ['Phone', 'Portal', 'SMS Reminder']
-        && data.clinicNotes is list && data.clinicNotes.size() <= 25
-        && (!('recordStatus' in data) || data.recordStatus in ['active', 'archived'])
-        && (!('updatedByUid' in data) || isValidId(data.updatedByUid))
-        && (!('reminderOptIn' in data) || data.reminderOptIn is bool)
+        && data.clinicNotes is list && data.clinicNotes.size() <= 25;
+    }
+
+    function isValidPatientConsentFields(data) {
+      return (!('reminderOptIn' in data) || data.reminderOptIn is bool)
         && (!('reminderConsentAt' in data) || data.reminderConsentAt == null || data.reminderConsentAt is timestamp)
         && (!('reminderOptOutAt' in data) || data.reminderOptOutAt == null || data.reminderOptOutAt is timestamp)
         && (!('reminderConsentSource' in data) || data.reminderConsentSource == null || (data.reminderConsentSource is string && data.reminderConsentSource.size() >= 1 && data.reminderConsentSource.size() <= 120))
-        && (!('reminderConsentByUid' in data) || data.reminderConsentByUid == null || isValidId(data.reminderConsentByUid))
+        && (!('reminderConsentByUid' in data) || data.reminderConsentByUid == null || isValidId(data.reminderConsentByUid));
+    }
+
+    function isValidPatient(data, clinicId, patientId) {
+      return isValidPatientShape(data, clinicId, patientId)
+        && isValidPatientProfileFields(data)
+        && (!('updatedByUid' in data) || isValidId(data.updatedByUid))
+        && isValidPatientConsentFields(data)
+        && hasValidPatientRecordState(data);
+    }
+
+    function isValidPatientUpdate(inc, ext, clinicId, patientId) {
+      let affected = inc.diff(ext).affectedKeys();
+      return isValidPatientShape(inc, clinicId, patientId)
+        && (!('updatedByUid' in inc) || isValidId(inc.updatedByUid))
         && (
-          (
-            (!('recordStatus' in data) || data.recordStatus == 'active')
-            && (!('archivedAt' in data) || data.archivedAt == null)
-            && (!('archivedByUid' in data) || data.archivedByUid == null)
-          )
-          ||
-          (
-            'recordStatus' in data
-            && data.recordStatus == 'archived'
-            && 'archivedAt' in data && data.archivedAt is timestamp
-            && 'archivedByUid' in data && isValidId(data.archivedByUid)
-          )
+          affected.hasOnly([
+            'clinicNotes', 'recordStatus', 'archivedAt', 'archivedByUid', 'updatedAt', 'updatedByUid',
+            'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid'
+          ])
+          || isValidPatientProfileFields(inc)
         )
-        && isValidId(data.createdByUid)
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && (
+          !affected.hasAny(['reminderOptIn', 'reminderConsentAt', 'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid'])
+          || isValidPatientConsentFields(inc)
+        )
+        && (
+          !affected.hasAny(['recordStatus', 'archivedAt', 'archivedByUid'])
+          || hasValidPatientRecordState(inc)
+        );
     }
 
     function hasValidPatientConsentCreate(inc) {
@@ -330,13 +393,8 @@ service cloud.firestore {
         );
     }
 
-    function hasValidPatientConsentUpdate(inc, ext) {
-      let affected = inc.diff(ext).affectedKeys();
-      let consentChanged = affected.hasAny([
-        'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid'
-      ]);
-      return !consentChanged || (
-        (!('reminderConsentByUid' in affected) || !('reminderConsentByUid' in inc) || inc.reminderConsentByUid == null || inc.reminderConsentByUid == request.auth.uid)
+    function hasValidPatientConsentUpdateDetail(inc, ext, affected) {
+      return (!('reminderConsentByUid' in affected) || !('reminderConsentByUid' in inc) || inc.reminderConsentByUid == null || inc.reminderConsentByUid == request.auth.uid)
         && (
           ('reminderOptIn' in inc && inc.reminderOptIn == true)
             ? (
@@ -360,7 +418,7 @@ service cloud.firestore {
                     && 'reminderOptOutAt' in inc && inc.reminderOptOutAt == request.time
                   )
                   : (
-                    (!('reminderOptOutAt' in affected) || !('reminderOptOutAt' in inc) || inc.reminderOptOutAt == null || inc.reminderOptOutAt == request.time)
+                    !('reminderOptOutAt' in affected) || !('reminderOptOutAt' in inc) || inc.reminderOptOutAt == null || inc.reminderOptOutAt == request.time
                   )
               )
               && (
@@ -369,8 +427,52 @@ service cloud.firestore {
                   : ('reminderConsentAt' in inc && inc.reminderConsentAt == ext.reminderConsentAt)
               )
             )
+        );
+    }
+
+    function hasValidPatientConsentUpdate(inc, ext, affected) {
+      return !affected.hasAny([
+          'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid'
+        ])
+        || hasValidPatientConsentUpdateDetail(inc, ext, affected);
+    }
+
+    function hasValidPatientCreateMeta(inc) {
+      return (!('recordStatus' in inc) || inc.recordStatus == 'active')
+        && (!('updatedByUid' in inc) || inc.updatedByUid == request.auth.uid)
+        && inc.createdByUid == request.auth.uid
+        && inc.createdAt == request.time
+        && inc.updatedAt == request.time;
+    }
+
+    function hasValidPatientUpdateInvariants(inc, ext) {
+      return inc.id == ext.id
+        && inc.clinicId == ext.clinicId
+        && inc.createdByUid == ext.createdByUid
+        && inc.createdAt == ext.createdAt
+        && inc.updatedAt == request.time
+        && (!('updatedByUid' in ext) || 'updatedByUid' in inc)
+        && (!('updatedByUid' in inc) || inc.updatedByUid == ext.get('updatedByUid', '') || inc.updatedByUid == request.auth.uid);
+    }
+
+    function hasValidPatientStandardOrFollowUpUpdate(inc, ext) {
+      let affected = inc.diff(ext).affectedKeys();
+      return (
+          affected.hasOnly([
+            'name', 'age', 'phone', 'email', 'careCategory', 'assignedDoctorId',
+            'assignedDoctorName', 'lastAppointment', 'nextFollowUp', 'status',
+            'preferredChannel', 'reminderOptIn', 'reminderConsentAt',
+            'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid',
+            'updatedAt', 'updatedByUid'
+          ])
+          ||
+          affected.hasOnly([
+            'lastAppointment', 'nextFollowUp', 'status', 'clinicNotes', 'updatedAt', 'updatedByUid'
+          ])
         )
-      );
+        && (!('updatedByUid' in affected) || ('updatedByUid' in inc && inc.updatedByUid == request.auth.uid))
+        && (!('clinicNotes' in affected) || isValidClinicNotesAppend(inc.clinicNotes, ext.clinicNotes))
+        && hasValidPatientConsentUpdate(inc, ext, affected);
     }
 
     function isValidAppointment(data, clinicId, appointmentId) {
@@ -407,6 +509,41 @@ service cloud.firestore {
         && (!('cancelledAt' in data) || (data.cancelledAt is string && data.cancelledAt.size() <= 40))
         && (!('cancelledByUid' in data) || isValidId(data.cancelledByUid))
         && (!('cancellationReason' in data) || (data.cancellationReason is string && data.cancellationReason.size() <= 300));
+    }
+
+    function hasValidAppointmentUpdate(inc, ext) {
+      let affected = inc.diff(ext).affectedKeys();
+      return inc.id == ext.id
+        && inc.clinicId == ext.clinicId
+        && inc.patientId == ext.patientId
+        && inc.createdByUid == ext.createdByUid
+        && inc.createdAt == ext.createdAt
+        && inc.updatedAt == request.time
+        && (
+          affected.hasOnly([
+            'patientName', 'doctorId', 'doctorName', 'date', 'time', 'type', 'repeatFrequency',
+            'status', 'reminderStatus', 'notes', 'updatedAt', 'updatedByUid',
+            'completedAt', 'completedByUid', 'cancelledAt', 'cancelledByUid', 'cancellationReason'
+          ])
+          ||
+          affected.hasOnly([
+            'status', 'reminderStatus', 'updatedAt', 'updatedByUid',
+            'completedAt', 'completedByUid', 'cancelledAt', 'cancelledByUid', 'cancellationReason'
+          ])
+        );
+    }
+
+    function isValidPortalCheckInSync(clinicId, checkInId, inc) {
+      let invAfter = getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(inc.invitationId)).data;
+      return 'invitationId' in inc
+        && isValidId(inc.invitationId)
+        && 'appointmentId' in inc
+        && isValidId(inc.appointmentId)
+        && invAfter.clinicId == clinicId
+        && invAfter.status == 'Submitted'
+        && invAfter.submissionId == checkInId
+        && invAfter.patientId == inc.patientId
+        && invAfter.appointmentId == inc.appointmentId;
     }
 
     function isValidCheckIn(data, clinicId, checkInId) {
@@ -634,6 +771,13 @@ service cloud.firestore {
         && inc.status in ['Revoked', 'Submitted'];
     }
 
+    function isValidPortalInvitationCreateSync(clinicId, inc) {
+      let pubAfter = getAfter(/databases/$(database)/documents/portalPublicInvites/$(inc.tokenHash)).data;
+      return pubAfter.clinicId == clinicId
+        && pubAfter.status == 'Created'
+        && pubAfter.expiresAt == inc.expiresAt;
+    }
+
     // -------------------------------------------------------------------------
     // Staff Invitation Validation Blueprints (Phase 6A)
     // -------------------------------------------------------------------------
@@ -737,6 +881,47 @@ service cloud.firestore {
         && memAfter.email == ext.invitedEmail
         && memAfter.role == ext.role
         && memAfter.status == 'active';
+    }
+
+    function isValidStaffInvitationUpdate(clinicId, inc, ext) {
+      let affected = inc.diff(ext).affectedKeys();
+      return ext.clinicId == clinicId
+        && ext.status == 'Pending'
+        && inc.id == ext.id
+        && inc.clinicId == ext.clinicId
+        && inc.clinicName == ext.clinicName
+        && inc.invitedEmail == ext.invitedEmail
+        && inc.role == ext.role
+        && inc.tokenHash == ext.tokenHash
+        && inc.expiresAt == ext.expiresAt
+        && inc.createdAtLabel == ext.createdAtLabel
+        && inc.invitedByUid == ext.invitedByUid
+        && inc.invitedByName == ext.invitedByName
+        && inc.createdAt == ext.createdAt
+        && inc.updatedAt == request.time
+        && (
+          (
+            inc.status == 'Revoked'
+            && isClinicOwner(clinicId)
+            && affected.hasOnly(['status', 'revokedByUid', 'revokedAtLabel', 'revokedAt', 'updatedAt'])
+            && 'revokedByUid' in inc && inc.revokedByUid == request.auth.uid
+            && 'revokedAtLabel' in inc
+            && 'revokedAt' in inc && inc.revokedAt == request.time
+            && getAfter(/databases/$(database)/documents/staffPublicInvites/$(ext.tokenHash)).data.status == 'Revoked'
+          )
+          ||
+          (
+            inc.status == 'Accepted'
+            && hasVerifiedAuthEmail()
+            && ext.invitedEmail == request.auth.token.email.lower()
+            && request.time < ext.expiresAt
+            && affected.hasOnly(['status', 'acceptedByUid', 'acceptedAtLabel', 'acceptedAt', 'updatedAt'])
+            && 'acceptedByUid' in inc && inc.acceptedByUid == request.auth.uid
+            && 'acceptedAtLabel' in inc
+            && 'acceptedAt' in inc && inc.acceptedAt == request.time
+            && isValidStaffInvitationAcceptSync(clinicId, ext)
+          )
+        );
     }
 
     function isValidStaffMemberInviteAccept(clinicId, memberId, inc) {
@@ -927,14 +1112,7 @@ service cloud.firestore {
       allow update: if isValidId(clinicId)
         && isClinicOwner(clinicId)
         && isValidClinic(incoming(), clinicId)
-        && incoming().clinicId == existing().clinicId
-        && incoming().ownerUid == existing().ownerUid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'clinicName', 'clinicLocation', 'clinicPhone', 'timezone', 'reminderLeadTimes',
-          'primaryDoctor', 'staffDoctors', 'notifications', 'questionnaire', 'updatedAt'
-        ]);
+        && hasValidClinicUpdateFields(incoming(), existing());
       allow delete: if false;
 
       // Membership Gate Subcollection
@@ -1010,43 +1188,7 @@ service cloud.firestore {
           && isValidId(invitationId)
           && isSignedIn()
           && isValidStaffInvitation(incoming(), clinicId, invitationId)
-          && existing().clinicId == clinicId
-          && existing().status == 'Pending'
-          && incoming().id == existing().id
-          && incoming().clinicId == existing().clinicId
-          && incoming().clinicName == existing().clinicName
-          && incoming().invitedEmail == existing().invitedEmail
-          && incoming().role == existing().role
-          && incoming().tokenHash == existing().tokenHash
-          && incoming().expiresAt == existing().expiresAt
-          && incoming().createdAtLabel == existing().createdAtLabel
-          && incoming().invitedByUid == existing().invitedByUid
-          && incoming().invitedByName == existing().invitedByName
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && (
-            (
-              incoming().status == 'Revoked'
-              && isClinicOwner(clinicId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedByUid', 'revokedAtLabel', 'revokedAt', 'updatedAt'])
-              && 'revokedByUid' in incoming() && incoming().revokedByUid == request.auth.uid
-              && 'revokedAtLabel' in incoming()
-              && 'revokedAt' in incoming() && incoming().revokedAt == request.time
-              && getAfter(/databases/$(database)/documents/staffPublicInvites/$(existing().tokenHash)).data.status == 'Revoked'
-            )
-            ||
-            (
-              incoming().status == 'Accepted'
-              && hasVerifiedAuthEmail()
-              && existing().invitedEmail == request.auth.token.email.lower()
-              && request.time < existing().expiresAt
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAtLabel', 'acceptedAt', 'updatedAt'])
-              && 'acceptedByUid' in incoming() && incoming().acceptedByUid == request.auth.uid
-              && 'acceptedAtLabel' in incoming()
-              && 'acceptedAt' in incoming() && incoming().acceptedAt == request.time
-              && isValidStaffInvitationAcceptSync(clinicId, existing())
-            )
-          );
+          && isValidStaffInvitationUpdate(clinicId, incoming(), existing());
         allow delete: if false;
       }
 
@@ -1054,51 +1196,18 @@ service cloud.firestore {
       match /patients/{patientId} {
         allow get: if isValidId(clinicId) && isValidId(patientId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
         allow list: if isValidId(clinicId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
-        allow create: if isValidId(clinicId)
-          && isValidId(patientId)
+        allow create: if isValidId(patientId)
           && isClinicMember(clinicId)
           && isValidPatient(incoming(), clinicId, patientId)
           && hasValidClinicNotes(incoming().clinicNotes)
           && hasValidPatientConsentCreate(incoming())
-          && (!('recordStatus' in incoming()) || incoming().recordStatus == 'active')
-          && (!('archivedAt' in incoming()) || incoming().archivedAt == null)
-          && (!('archivedByUid' in incoming()) || incoming().archivedByUid == null)
-          && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
-          && incoming().createdByUid == request.auth.uid
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
-        allow update: if isValidId(clinicId)
-          && isValidId(patientId)
+          && hasValidPatientCreateMeta(incoming());
+        allow update: if isValidId(patientId)
           && isClinicMember(clinicId)
-          && isValidPatient(incoming(), clinicId, patientId)
-          && incoming().id == existing().id
-          && incoming().clinicId == existing().clinicId
-          && incoming().createdByUid == existing().createdByUid
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && (!('updatedByUid' in existing()) || 'updatedByUid' in incoming())
-          && (!('updatedByUid' in incoming().diff(existing()).affectedKeys()) || ('updatedByUid' in incoming() && incoming().updatedByUid == request.auth.uid))
-          && (!('clinicNotes' in incoming().diff(existing()).affectedKeys()) || isValidClinicNotesAppend(incoming().clinicNotes, existing().clinicNotes))
-          && hasValidPatientConsentUpdate(incoming(), existing())
+          && isValidPatientUpdate(incoming(), existing(), clinicId, patientId)
+          && hasValidPatientUpdateInvariants(incoming(), existing())
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'age', 'phone', 'email', 'careCategory', 'assignedDoctorId',
-              'assignedDoctorName', 'lastAppointment', 'nextFollowUp', 'status',
-              'preferredChannel', 'reminderOptIn', 'reminderConsentAt',
-              'reminderConsentSource', 'reminderOptOutAt', 'reminderConsentByUid',
-              'updatedAt', 'updatedByUid'
-            ])
-            ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'reminderOptIn', 'reminderConsentAt', 'reminderConsentSource',
-              'reminderOptOutAt', 'reminderConsentByUid', 'updatedAt', 'updatedByUid'
-            ])
-            ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'lastAppointment', 'nextFollowUp', 'status', 'clinicNotes', 'updatedAt', 'updatedByUid'
-            ])
-            ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['clinicNotes', 'updatedAt', 'updatedByUid'])
+            hasValidPatientStandardOrFollowUpUpdate(incoming(), existing())
             ||
             (
               isClinicOwnerOrClinician(clinicId)
@@ -1143,24 +1252,7 @@ service cloud.firestore {
           && isClinicMember(clinicId)
           && isValidAppointment(incoming(), clinicId, appointmentId)
           && (existing().status != 'Completed' || isClinicOwner(clinicId))
-          && incoming().id == existing().id
-          && incoming().clinicId == existing().clinicId
-          && incoming().patientId == existing().patientId
-          && incoming().createdByUid == existing().createdByUid
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'patientName', 'doctorId', 'doctorName', 'date', 'time', 'type', 'repeatFrequency',
-              'status', 'reminderStatus', 'notes', 'updatedAt', 'updatedByUid',
-              'completedAt', 'completedByUid', 'cancelledAt', 'cancelledByUid', 'cancellationReason'
-            ])
-            ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'reminderStatus', 'updatedAt', 'updatedByUid',
-              'completedAt', 'completedByUid', 'cancelledAt', 'cancelledByUid', 'cancellationReason'
-            ])
-          );
+          && hasValidAppointmentUpdate(incoming(), existing());
         allow delete: if isValidId(clinicId) && isValidId(appointmentId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
       }
 
@@ -1179,17 +1271,7 @@ service cloud.firestore {
           && (
             !('source' in incoming())
             || incoming().source != 'patient-portal'
-            || (
-              'invitationId' in incoming()
-              && isValidId(incoming().invitationId)
-              && 'appointmentId' in incoming()
-              && isValidId(incoming().appointmentId)
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.clinicId == clinicId
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.status == 'Submitted'
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.submissionId == checkInId
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.patientId == incoming().patientId
-              && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/portalInvitations/$(incoming().invitationId)).data.appointmentId == incoming().appointmentId
-            )
+            || isValidPortalCheckInSync(clinicId, checkInId, incoming())
           );
         allow update: if isValidId(clinicId)
           && isValidId(checkInId)
@@ -1223,9 +1305,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(incoming().patientId))
           && exists(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId))
           && get(/databases/$(database)/documents/clinics/$(clinicId)/appointments/$(incoming().appointmentId)).data.patientId == incoming().patientId
-          && getAfter(/databases/$(database)/documents/portalPublicInvites/$(incoming().tokenHash)).data.clinicId == clinicId
-          && getAfter(/databases/$(database)/documents/portalPublicInvites/$(incoming().tokenHash)).data.status == 'Created'
-          && getAfter(/databases/$(database)/documents/portalPublicInvites/$(incoming().tokenHash)).data.expiresAt == incoming().expiresAt;
+          && isValidPortalInvitationCreateSync(clinicId, incoming());
         allow update: if isValidId(clinicId)
           && isValidId(invitationId)
           && isClinicMember(clinicId)

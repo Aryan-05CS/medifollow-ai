@@ -473,9 +473,14 @@ describe('Phase 7D.1: Reminder Preferences, Clinic Timezone, and Patient Consent
 
     assert.match(firestoreRules, /function isValidClinicTimezone\(tz\)/);
     assert.match(firestoreRules, /function isValidReminderLeadTimes\(list\)/);
-    assert.match(firestoreRules, /function hasValidPatientConsentCreate\(inc\)/);
-    assert.match(firestoreRules, /function hasValidPatientConsentUpdate\(inc, ext\)/);
+    assert.match(firestoreRules, /function hasValidClinicUpdateFields\(inc, ext\)[\s\S]*'timezone', 'reminderLeadTimes'/);
+    assert.match(firestoreRules, /match \/clinics\/\{clinicId\}[\s\S]*allow update:[\s\S]*isClinicOwner\(clinicId\)[\s\S]*hasValidClinicUpdateFields\(incoming\(\), existing\(\)\)/);
+    assert.match(firestoreRules, /hasValidPatientConsentCreate\(incoming\(\)\)/);
+    assert.match(firestoreRules, /hasValidPatientConsentUpdate\(inc, ext/);
     assert.match(firestoreRules, /inc\.reminderConsentByUid == request\.auth\.uid/);
+    assert.match(firestoreRules, /inc\.reminderConsentAt == request\.time/);
+    assert.match(firestoreRules, /inc\.reminderOptOutAt == request\.time/);
+    assert.match(firestoreRules, /inc\.reminderConsentAt == ext\.reminderConsentAt/);
     assert.match(firestoreRules, /existingPatientRecordStatus\(ext\) == 'active'/);
 
     assert.match(blueprintJson, /"timezone"/);
