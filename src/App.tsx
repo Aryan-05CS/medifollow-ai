@@ -3,6 +3,7 @@ import {
   Activity,
   AlertCircle,
   BarChart3,
+  BellRing,
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
@@ -104,6 +105,7 @@ import { TeamManagementView } from './components/TeamManagementView';
 import { FollowUpTrackingView, type TrackingFilter } from './components/FollowUpTrackingView';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
+import { ReminderDeliveryView } from './components/ReminderDeliveryView';
 import { AddPatientModal } from './components/AddPatientModal';
 import { EditAppointmentModal } from './components/EditAppointmentModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -135,6 +137,7 @@ const NAV_ITEMS: Array<{
   { id: 'portal-review', label: 'Portal Review', icon: Inbox },
   { id: 'tracking', label: 'Follow-Up Tracking', icon: ListChecks },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
+  { id: 'reminder-delivery', label: 'Reminder Delivery', icon: BellRing },
   { id: 'team', label: 'Team & Access', icon: UserCog },
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
@@ -151,6 +154,7 @@ const MODULE_DESCRIPTIONS: Record<ModuleId, string> = {
   reports: 'Operational follow-up completion metrics, print preview, and CSV export',
   team: 'Clinic owner team directory, email-bound staff invitations, role controls, and access status',
   settings: 'Clinic profile, physician identity, alert preferences, and questionnaire setup',
+  'reminder-delivery': 'Monitor external reminder delivery history, attempt logs, and execute safe retries',
 };
 
 interface FeedbackBanner {
@@ -2447,6 +2451,12 @@ export default function App() {
                   currentUid={firebaseUser.uid}
                   currentUserEmail={userProfile.email}
                   onActionFeedback={showFeedback}
+                />
+              )}
+
+              {activeModule === 'reminder-delivery' && (
+                <ReminderDeliveryView
+                  clinicId={userProfile.clinicId}
                 />
               )}
 

@@ -8,7 +8,7 @@ import {
 } from '../server.ts';
 import { HttpFirestoreRestClient } from '../server/firestoreRest.ts';
 import { MockReminderAdapter, type ReminderPayload } from '../server/reminderAdapter.ts';
-import { dispatchAppointmentReminder } from '../server/reminderDispatcher.ts';
+import { dispatchAppointmentReminder, InMemoryRetryManager } from '../server/reminderDispatcher.ts';
 
 interface CapturedFetchCall {
   url: string;
@@ -53,9 +53,10 @@ async function withTestServer(
   options: {
     fetchHandler: MockFetchHandler;
     reminderAdapter?: MockReminderAdapter;
+    retryManager?: InMemoryRetryManager;
     verifyIdToken?: (token: string) => Promise<VerifiedClinicianToken>;
   },
-  fn: (baseUrl: string, calls: CapturedFetchCall[]) => Promise<void>
+  fn: (baseUrl: string, calls: CapturedFetchCall[], retryManager: InMemoryRetryManager) => Promise<void>
 ) {
   const { fetchImpl, calls } = createMockFetch(options.fetchHandler);
   const restClient = new HttpFirestoreRestClient({
@@ -65,9 +66,12 @@ async function withTestServer(
     fetchImpl,
   });
 
+  const retryManager = options.retryManager ?? new InMemoryRetryManager();
+
   const app = createPortalApp({
     restClient,
     reminderAdapter: options.reminderAdapter ?? new MockReminderAdapter(),
+    retryManager,
     verifyIdToken:
       options.verifyIdToken ??
       (async (token) => {
@@ -89,7 +93,7 @@ async function withTestServer(
   const baseUrl = `http://127.0.0.1:${address.port}`;
 
   try {
-    await fn(baseUrl, calls);
+    await fn(baseUrl, calls, retryManager);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -292,7 +296,7 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
       return { status: 404, body: { error: { message: 'Not found' } } };
     };
 
-    await withTestServer({ fetchHandler }, async (baseUrl) => {
+    await withTestServer({ fetchHandler }, async (baseUrl, _calls, retryManager) => {
       const res = await fetch(`${baseUrl}/api/reminders/dispatch`, {
         method: 'POST',
         headers: {
@@ -312,7 +316,15 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
       assert.equal(json.success, true);
       assert.equal(json.appointmentId, 'apt-ok');
       assert.equal(json.delivery.status, 'simulated');
-      assert.ok(committedWrite);
+      assert.equal(json.storageType, 'in_memory_temporary');
+      assert.equal(json.isInMemory, true);
+      // Mock dispatches must NOT write reminderDeliveryLogs to Firestore using the clinician token
+      assert.equal(committedWrite, null);
+
+      const mockLogs = retryManager.getMockLogs('clinic-1');
+      assert.equal(mockLogs.length, 1);
+      assert.equal(mockLogs[0].id, 'apt-ok_24h_email');
+      assert.equal(mockLogs[0].storageType, 'in_memory_temporary');
     });
   });
 });

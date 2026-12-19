@@ -1406,21 +1406,26 @@ service cloud.firestore {
       }
 
       // Reminder Delivery Logs Subcollection
+      // Historical delivery baseline: active clinic members may read existing clinic logs,
+      // while direct client create, update, and delete are strictly denied to prevent
+      // forging delivery outcomes via direct Firestore REST/SDK writes.
       match /reminderDeliveryLogs/{logId} {
         allow get, list: if isValidId(clinicId) && isValidId(logId) && isClinicMember(clinicId);
-        allow create: if isValidId(clinicId)
-          && isValidId(logId)
-          && isClinicMember(clinicId)
-          && incoming().clinicId == clinicId
-          && incoming().appointmentId is string && incoming().appointmentId.size() >= 1 && incoming().appointmentId.size() <= 128
-          && incoming().patientId is string && incoming().patientId.size() >= 1 && incoming().patientId.size() <= 128
-          && incoming().channel in ['email', 'sms', 'push', 'whatsapp']
-          && incoming().status in ['delivered', 'failed', 'simulated']
-          && incoming().success is bool
-          && incoming().providerReference is string && incoming().providerReference.size() <= 200
-          && incoming().deliveredAt is timestamp
-          && incoming().dispatchedByUid == request.auth.uid;
-        allow update, delete: if false;
+        allow create, update, delete: if false;
+      }
+
+      // Reminder Delivery Attempts Subcollection
+      // Option A: Direct client read and write access is strictly denied to prevent
+      // forging delivery status or tampering with attempt records.
+      match /reminderDeliveryAttempts/{attemptId} {
+        allow read, write: if false;
+      }
+
+      // Reminder Retry Reservations Subcollection
+      // Option A: In-memory concurrency locks are server-authoritative in the Express backend.
+      // Direct client read and write access is completely denied to prevent reservation poisoning or forgery.
+      match /reminderRetryReservations/{reservationId} {
+        allow read, write: if false;
       }
     }
   }

@@ -2797,7 +2797,195 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       })
     );
   });
+
+  it('20. Phase 7D.3.2 Reminder Delivery Logs, Delivery Attempts & Retry Reservations: member-only historical log reads, strict client write/forgery denial, immutability, and default-deny on attempts & reservations', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const ctxB = await seedClinicWithOwner(USER_B_UID, 'beta@example.org', CLINIC_B);
+    const dbA = ctxA.firestore();
+    const dbB = ctxB.firestore();
+
+    const CLINICIAN_A_UID = 'uid-clinician-alpha-7d32';
+    const HISTORICAL_LOG_ID = 'apt-hist-1_24h_email';
+    const ATTEMPT_ID = 'apt-hist-1_24h_email_attempt_1';
+    const RESERVATION_ID = 'res_seeded_001';
+
+    await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+      const adminDb = adminCtx.firestore();
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'members', CLINICIAN_A_UID), {
+        uid: CLINICIAN_A_UID,
+        clinicId: CLINIC_A,
+        email: 'clinician@example.org',
+        displayName: 'Dr. Priya Patel',
+        role: 'clinician',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs', HISTORICAL_LOG_ID), {
+        clinicId: CLINIC_A,
+        appointmentId: 'apt-hist-1',
+        patientId: 'MF-HIST-1',
+        channel: 'email',
+        status: 'failed',
+        success: false,
+        providerReference: 'mock-hist-001',
+        deliveredAt: serverTimestamp(),
+        dispatchedByUid: USER_A_UID,
+        createdAt: serverTimestamp(),
+      });
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'reminderDeliveryAttempts', ATTEMPT_ID), {
+        clinicId: CLINIC_A,
+        originalLogId: HISTORICAL_LOG_ID,
+        status: 'simulated',
+        success: true,
+        createdAt: serverTimestamp(),
+      });
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'reminderRetryReservations', RESERVATION_ID), {
+        clinicId: CLINIC_A,
+        originalLogId: HISTORICAL_LOG_ID,
+        status: 'processing',
+        reservedByUid: USER_A_UID,
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    const clinicianDb = testEnv
+      .authenticatedContext(CLINICIAN_A_UID, { email: 'clinician@example.org', email_verified: true })
+      .firestore();
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    // 1. Active clinic members can read (get & list) their own clinic's historical reminderDeliveryLogs
+    await assertSucceeds(
+      getDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryLogs', HISTORICAL_LOG_ID))
+    );
+    await assertSucceeds(
+      getDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs', HISTORICAL_LOG_ID))
+    );
+    await assertSucceeds(
+      getDocs(query(collection(clinicianDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs'), limit(10)))
+    );
+
+    // 2. Non-members (Clinic B member and unauthenticated) cannot read Clinic A's reminderDeliveryLogs
+    await assertFails(
+      getDoc(doc(dbB, 'clinics', CLINIC_A, 'reminderDeliveryLogs', HISTORICAL_LOG_ID))
+    );
+    await assertFails(
+      getDocs(query(collection(dbB, 'clinics', CLINIC_A, 'reminderDeliveryLogs'), limit(10)))
+    );
+    await assertFails(
+      getDoc(doc(unauthDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs', HISTORICAL_LOG_ID))
+    );
+
+    // 3. Direct client create on reminderDeliveryLogs with forged successful delivery data is denied (even for owner/clinician)
+    await assertFails(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryLogs', 'forged-success-log'), {
+        clinicId: CLINIC_A,
+        appointmentId: 'apt-forged-1',
+        patientId: 'MF-FORGED-1',
+        channel: 'email',
+        status: 'simulated',
+        success: true,
+        providerReference: 'forged-ref-success',
+        deliveredAt: serverTimestamp(),
+        dispatchedByUid: USER_A_UID,
+        createdAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs', 'forged-delivered-log'), {
+        clinicId: CLINIC_A,
+        appointmentId: 'apt-forged-2',
+        patientId: 'MF-FORGED-2',
+        channel: 'sms',
+        status: 'delivered',
+        success: true,
+        providerReference: 'forged-ref-delivered',
+        deliveredAt: serverTimestamp(),
+        dispatchedByUid: CLINICIAN_A_UID,
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // 4. Direct client create on reminderDeliveryLogs with forged failed delivery data is denied
+    await assertFails(
+      setDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs', 'forged-failed-log'), {
+        clinicId: CLINIC_A,
+        appointmentId: 'apt-forged-3',
+        patientId: 'MF-FORGED-3',
+        channel: 'email',
+        status: 'failed',
+        success: false,
+        providerReference: 'forged-ref-failed',
+        deliveredAt: serverTimestamp(),
+        dispatchedByUid: CLINICIAN_A_UID,
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // 5. Direct client update and delete on existing historical reminderDeliveryLogs are denied (even for owner)
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryLogs', HISTORICAL_LOG_ID), {
+        status: 'delivered',
+        success: true,
+      })
+    );
+    await assertFails(
+      deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryLogs', HISTORICAL_LOG_ID))
+    );
+
+    // 6. Direct client reads and writes to reminderDeliveryAttempts are denied
+    await assertFails(
+      getDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryAttempts', ATTEMPT_ID))
+    );
+    await assertFails(
+      getDocs(query(collection(dbA, 'clinics', CLINIC_A, 'reminderDeliveryAttempts'), limit(10)))
+    );
+    await assertFails(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryAttempts', 'forged-attempt'), {
+        clinicId: CLINIC_A,
+        originalLogId: HISTORICAL_LOG_ID,
+        status: 'simulated',
+        success: true,
+        createdAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryAttempts', ATTEMPT_ID), {
+        status: 'failed',
+      })
+    );
+    await assertFails(
+      deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryAttempts', ATTEMPT_ID))
+    );
+
+    // 7. Direct client reads and writes to reminderRetryReservations are denied
+    await assertFails(
+      getDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderRetryReservations', RESERVATION_ID))
+    );
+    await assertFails(
+      getDocs(query(collection(dbA, 'clinics', CLINIC_A, 'reminderRetryReservations'), limit(10)))
+    );
+    await assertFails(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderRetryReservations', 'forged-res'), {
+        clinicId: CLINIC_A,
+        originalLogId: HISTORICAL_LOG_ID,
+        status: 'completed',
+        reservedByUid: USER_A_UID,
+        createdAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderRetryReservations', RESERVATION_ID), {
+        status: 'completed',
+      })
+    );
+    await assertFails(
+      deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderRetryReservations', RESERVATION_ID))
+    );
+  });
 });
+
 
 
 

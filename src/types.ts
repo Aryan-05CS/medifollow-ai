@@ -9,7 +9,8 @@ export type ModuleId =
   | 'tracking'
   | 'reports'
   | 'team'
-  | 'settings';
+  | 'settings'
+  | 'reminder-delivery';
 
 export type StaffRole = 'clinician' | 'staff';
 

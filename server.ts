@@ -30,7 +30,14 @@ import {
   validateStaffJoinSession,
 } from './server/staffService.ts';
 import { type ReminderDeliveryAdapter, MockReminderAdapter } from './server/reminderAdapter.ts';
-import { dispatchAppointmentReminder } from './server/reminderDispatcher.ts';
+import {
+  dispatchAppointmentReminder,
+  listClinicReminderLogs,
+  retryReminderDelivery,
+  resolveStaleReservation,
+  InMemoryRetryManager,
+  defaultRetryManager,
+} from './server/reminderDispatcher.ts';
 
 const require = createRequire(import.meta.url);
 const firebaseConfig = require('./firebase-applet-config.json') as {
@@ -63,6 +70,7 @@ export interface VerifiedClinicianToken {
 export interface PortalAppDependencies {
   restClient?: FirestoreRestClient;
   reminderAdapter?: ReminderDeliveryAdapter;
+  retryManager?: InMemoryRetryManager;
   verifyIdToken?: (idToken: string) => Promise<VerifiedClinicianToken>;
   limiters?: {
     clinicActionLimiter?: SlidingWindowRateLimiter;
@@ -151,6 +159,11 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
   });
 
   app.use('/api/team', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  app.use('/api/reminders', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
@@ -1003,6 +1016,7 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
   });
 
   const reminderAdapter = deps.reminderAdapter ?? defaultReminderAdapter;
+  const retryManager = deps.retryManager ?? defaultRetryManager;
 
   // Authenticated Clinic Route: Dispatch Appointment Reminder
   app.post('/api/reminders/dispatch', async (req, res) => {
@@ -1047,14 +1061,191 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
 
     try {
       const { clinicId, appointmentId, leadTime, channel } = req.body;
-      const result = await dispatchAppointmentReminder(restClient, reminderAdapter, {
-        clinicId: String(clinicId ?? ''),
-        appointmentId: String(appointmentId ?? ''),
-        leadTime: leadTime ? (String(leadTime) as any) : undefined,
-        channel: channel ? (String(channel) as any) : undefined,
-        uid: caller.uid,
-        idToken: caller.idToken,
+      const result = await dispatchAppointmentReminder(
+        restClient,
+        reminderAdapter,
+        {
+          clinicId: String(clinicId ?? ''),
+          appointmentId: String(appointmentId ?? ''),
+          leadTime: leadTime ? (String(leadTime) as any) : undefined,
+          channel: channel ? (String(channel) as any) : undefined,
+          uid: caller.uid,
+          idToken: caller.idToken,
+        },
+        retryManager
+      );
+      return res.json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Clinic Route: List Reminder Delivery Logs & Attempts
+  app.get('/api/reminders/logs', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
       });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    try {
+      const clinicId = typeof req.query.clinicId === 'string' ? req.query.clinicId : '';
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const channel = typeof req.query.channel === 'string' ? req.query.channel : undefined;
+      const limit = req.query.limit ? Number(req.query.limit) : undefined;
+
+      const result = await listClinicReminderLogs(
+        restClient,
+        {
+          clinicId,
+          uid: caller.uid,
+          idToken: caller.idToken,
+          status,
+          channel,
+          limit,
+        },
+        retryManager
+      );
+      return res.json(result);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Clinic Route: Safe Retry Reminder Delivery
+  app.post('/api/reminders/retry', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required before retrying reminders.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+
+    const allowedKeys = new Set(['clinicId', 'originalLogId', 'retryRequestId']);
+    if (Object.keys(req.body).some((key) => !allowedKeys.has(key))) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in reminder retry request.',
+      });
+    }
+
+    try {
+      const { clinicId, originalLogId, retryRequestId } = req.body;
+      const result = await retryReminderDelivery(
+        restClient,
+        reminderAdapter,
+        {
+          clinicId: String(clinicId ?? ''),
+          originalLogId: String(originalLogId ?? ''),
+          retryRequestId: retryRequestId ? String(retryRequestId) : undefined,
+          uid: caller.uid,
+          idToken: caller.idToken,
+        },
+        retryManager
+      );
+      const { httpStatus, ...payload } = result ?? {};
+      return res.status(typeof httpStatus === 'number' ? httpStatus : 200).json(payload);
+    } catch (err) {
+      return handlePortalRouteError(res, err);
+    }
+  });
+
+  // Authenticated Clinic Route: Resolve Stale / Interrupted Reservation
+  app.post('/api/reminders/reservations/:reservationId/resolve', async (req, res) => {
+    const ipCheck = clinicActionLimiter.check(`ip:${getClientIp(req)}`);
+    if (!ipCheck.allowed) {
+      return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
+    }
+
+    const caller = await authenticateClinician(req);
+    if (!caller) {
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Valid Firebase authentication token is required.',
+      });
+    }
+    if (!caller.emailVerified) {
+      return res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Verified email is required.',
+      });
+    }
+
+    const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
+    if (!uidCheck.allowed) {
+      return sendRateLimitExceeded(res, uidCheck.retryAfterSeconds);
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        code: 'INVALID_PAYLOAD',
+        error: 'Request body must be a JSON object.',
+      });
+    }
+
+    const allowedKeys = new Set(['clinicId', 'resolution']);
+    if (Object.keys(req.body).some((key) => !allowedKeys.has(key))) {
+      return res.status(400).json({
+        code: 'UNEXPECTED_FIELDS',
+        error: 'Unexpected fields provided in reservation resolution request.',
+      });
+    }
+
+    try {
+      const { clinicId, resolution } = req.body;
+      const result = await resolveStaleReservation(
+        restClient,
+        {
+          clinicId: String(clinicId ?? ''),
+          reservationId: String(req.params.reservationId ?? ''),
+          resolution: resolution === 'interrupted' ? 'interrupted' : 'stale',
+          uid: caller.uid,
+          idToken: caller.idToken,
+        },
+        retryManager
+      );
       return res.json(result);
     } catch (err) {
       return handlePortalRouteError(res, err);
