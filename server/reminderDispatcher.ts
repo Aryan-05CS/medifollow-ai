@@ -10,6 +10,7 @@ import type {
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export const MAX_RETRY_ATTEMPTS_PER_DELIVERY = 2;
+export const RESERVATION_STALE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
 function assertValidId(value: unknown, code: string, label: string): string {
   if (
@@ -224,6 +225,85 @@ export class InMemoryRetryManager {
     return res;
   }
 
+  getReservations(clinicId: string): Array<{
+    reservationId: string;
+    clinicId: string;
+    originalLogId: string;
+    retryRequestId: string;
+    status: InflightReservation['status'];
+    isStale: boolean;
+    requiresAttention: boolean;
+    reservedByUid: string;
+    createdAt: string;
+    completedAt?: string;
+    resolvedByUid?: string;
+    resolvedAt?: string;
+    success?: boolean;
+    attemptStatus?: string;
+    attemptId?: string;
+    providerReference?: string;
+    storageType: 'in_memory_temporary';
+    isInMemory: true;
+  }> {
+    const nowMs = Date.now();
+    const results: Array<{
+      reservationId: string;
+      clinicId: string;
+      originalLogId: string;
+      retryRequestId: string;
+      status: InflightReservation['status'];
+      isStale: boolean;
+      requiresAttention: boolean;
+      reservedByUid: string;
+      createdAt: string;
+      completedAt?: string;
+      resolvedByUid?: string;
+      resolvedAt?: string;
+      success?: boolean;
+      attemptStatus?: string;
+      attemptId?: string;
+      providerReference?: string;
+      storageType: 'in_memory_temporary';
+      isInMemory: true;
+    }> = [];
+
+    for (const res of this.reservationsById.values()) {
+      if (res.clinicId !== clinicId) continue;
+      const createdAtMs = new Date(res.createdAt).getTime();
+      const ageMs = Number.isNaN(createdAtMs) ? 0 : Math.max(0, nowMs - createdAtMs);
+      const isStale = res.status === 'processing' && ageMs > RESERVATION_STALE_TIMEOUT_MS;
+      const requiresAttention =
+        res.status === 'processing' || res.status === 'interrupted' || res.status === 'stale';
+
+      results.push({
+        reservationId: res.reservationId,
+        clinicId: res.clinicId,
+        originalLogId: res.originalLogId,
+        retryRequestId: res.retryRequestId,
+        status: res.status,
+        isStale,
+        requiresAttention,
+        reservedByUid: res.reservedByUid,
+        createdAt: res.createdAt,
+        ...(res.completedAt ? { completedAt: res.completedAt } : {}),
+        ...(res.resolvedByUid ? { resolvedByUid: res.resolvedByUid } : {}),
+        ...(res.resolvedAt ? { resolvedAt: res.resolvedAt } : {}),
+        ...(res.success !== undefined ? { success: Boolean(res.success) } : {}),
+        ...(res.attemptStatus ? { attemptStatus: res.attemptStatus } : {}),
+        ...(res.attemptId ? { attemptId: res.attemptId } : {}),
+        ...(res.providerReference ? { providerReference: res.providerReference } : {}),
+        storageType: 'in_memory_temporary',
+        isInMemory: true,
+      });
+    }
+
+    return results.sort((a, b) => {
+      const timeA = new Date(a.createdAt).getTime();
+      const timeB = new Date(b.createdAt).getTime();
+      return (Number.isNaN(timeB) ? 0 : timeB) - (Number.isNaN(timeA) ? 0 : timeA);
+    });
+  }
+
   acquireReservation(res: InflightReservation): {
     acquired: boolean;
     reason?: ReservationAcquireFailureReason;
@@ -385,15 +465,23 @@ export class InMemoryRetryManager {
     // Resolving a stale or interrupted reservation explicitly marks the original delivery
     // as outcome_unknown and never re-enables silent or manual retries.
     const deliveryKey = `${clinicId}:${existing.originalLogId}`;
-    const state = this.deliveryStateByKey.get(deliveryKey);
-    if (state) {
-      if (state.inFlightReservationId === reservationId) {
-        state.inFlightReservationId = null;
-      }
-      state.terminalOutcome = 'outcome_unknown';
-      state.updatedAt = new Date().toISOString();
-      this.deliveryStateByKey.set(deliveryKey, state);
+    const existingState = this.deliveryStateByKey.get(deliveryKey);
+    const nextState: OriginalDeliveryRetryState = existingState ?? {
+      clinicId,
+      originalLogId: existing.originalLogId,
+      inFlightReservationId: null,
+      attemptCount: 1,
+      terminalOutcome: 'outcome_unknown',
+      lastReservationId: reservationId,
+      updatedAt: new Date().toISOString(),
+    };
+    if (nextState.inFlightReservationId === reservationId) {
+      nextState.inFlightReservationId = null;
     }
+    nextState.terminalOutcome = 'outcome_unknown';
+    nextState.lastReservationId = reservationId;
+    nextState.updatedAt = new Date().toISOString();
+    this.deliveryStateByKey.set(deliveryKey, nextState);
 
     return existing;
   }
@@ -823,9 +911,11 @@ export async function listClinicReminderLogs(
 ): Promise<{
   logs: Array<Record<string, unknown>>;
   attempts: Array<Record<string, unknown>>;
+  reservations: Array<Record<string, unknown>>;
   policy: {
     maxRetryAttempts: number;
     mode: 'mock_in_memory';
+    staleTimeoutMs: number;
   };
 }> {
   const clinicId = assertValidId(options.clinicId, 'INVALID_CLINIC_ID', 'clinic ID');
@@ -923,12 +1013,16 @@ export async function listClinicReminderLogs(
     attempts = attempts.filter((a) => String(a.channel).toLowerCase() === ch);
   }
 
+  const reservations: Array<Record<string, unknown>> = retryManager.getReservations(clinicId);
+
   return {
     logs,
     attempts,
+    reservations,
     policy: {
       maxRetryAttempts: MAX_RETRY_ATTEMPTS_PER_DELIVERY,
       mode: 'mock_in_memory',
+      staleTimeoutMs: RESERVATION_STALE_TIMEOUT_MS,
     },
   };
 }
@@ -1079,8 +1173,7 @@ export async function retryReminderDelivery(
     if (existingRes.status === 'processing') {
       const createdAtMs = new Date(existingRes.createdAt).getTime();
       const ageMs = Date.now() - createdAtMs;
-      const STALE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
-      if (ageMs > STALE_TIMEOUT_MS) {
+      if (ageMs > RESERVATION_STALE_TIMEOUT_MS) {
         retryManager.markInterrupted(existingRes.reservationId);
         return {
           success: false,
@@ -1123,8 +1216,7 @@ export async function retryReminderDelivery(
       const inFlightRes = retryManager.getReservationById(clinicId, deliveryState.inFlightReservationId);
       if (inFlightRes && inFlightRes.status === 'processing') {
         const ageMs = Date.now() - new Date(inFlightRes.createdAt).getTime();
-        const STALE_TIMEOUT_MS = 5 * 60 * 1000;
-        if (ageMs > STALE_TIMEOUT_MS) {
+        if (ageMs > RESERVATION_STALE_TIMEOUT_MS) {
           retryManager.markInterrupted(inFlightRes.reservationId);
           return {
             httpStatus: 409,
@@ -1441,8 +1533,19 @@ export async function resolveStaleReservation(
     );
   }
 
-  const resolution = options.resolution ?? 'stale';
-  const resolved = retryManager.resolveReservation(clinicId, reservationId, resolution, options.uid);
+  if (options.resolution !== 'stale' && options.resolution !== 'interrupted') {
+    throw new PortalServiceError(
+      400,
+      'INVALID_RESOLUTION',
+      'Resolution must be either "stale" or "interrupted".'
+    );
+  }
+  const resolved = retryManager.resolveReservation(
+    clinicId,
+    reservationId,
+    options.resolution,
+    options.uid
+  );
 
   return {
     success: true,

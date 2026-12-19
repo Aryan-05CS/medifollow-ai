@@ -523,6 +523,18 @@ service cloud.firestore {
         && (!('cancellationReason' in data) || (data.cancellationReason is string && data.cancellationReason.size() <= 300));
     }
 
+    function hasValidAppointmentReminderLifecycle(inc, ext, affected) {
+      return !(
+        inc.reminderStatus == 'Sent'
+        && inc.status in ['Cancelled', 'Missed', 'Rescheduled']
+        && (
+          'reminderStatus' in affected
+          || 'status' in affected
+          || !(ext.reminderStatus == 'Sent' && ext.status in ['Cancelled', 'Missed', 'Rescheduled'])
+        )
+      );
+    }
+
     function hasValidAppointmentUpdate(inc, ext) {
       let affected = inc.diff(ext).affectedKeys();
       return inc.id == ext.id
@@ -531,6 +543,10 @@ service cloud.firestore {
         && inc.createdByUid == ext.createdByUid
         && inc.createdAt == ext.createdAt
         && inc.updatedAt == request.time
+        && (!('updatedByUid' in affected) || ('updatedByUid' in inc && inc.updatedByUid == request.auth.uid))
+        && (!('completedByUid' in affected) || ('completedByUid' in inc && inc.completedByUid == request.auth.uid))
+        && (!('cancelledByUid' in affected) || ('cancelledByUid' in inc && inc.cancelledByUid == request.auth.uid))
+        && hasValidAppointmentReminderLifecycle(inc, ext, affected)
         && (
           affected.hasOnly([
             'patientName', 'doctorId', 'doctorName', 'date', 'time', 'type', 'repeatFrequency',
@@ -1255,7 +1271,11 @@ service cloud.firestore {
           && isValidId(appointmentId)
           && isClinicMember(clinicId)
           && isValidAppointment(incoming(), clinicId, appointmentId)
+          && !(incoming().reminderStatus == 'Sent' && incoming().status in ['Cancelled', 'Missed', 'Rescheduled'])
           && incoming().createdByUid == request.auth.uid
+          && (!('updatedByUid' in incoming()) || incoming().updatedByUid == request.auth.uid)
+          && (!('completedByUid' in incoming()) || incoming().completedByUid == request.auth.uid)
+          && (!('cancelledByUid' in incoming()) || incoming().cancelledByUid == request.auth.uid)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(incoming().patientId));

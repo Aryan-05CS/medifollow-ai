@@ -407,7 +407,8 @@
         },
         "reminderStatus": {
           "type": "string",
-          "enum": ["Scheduled", "Sent", "Pending", "Not Configured"]
+          "enum": ["Scheduled", "Sent", "Pending", "Not Configured"],
+          "description": "Manual staff workflow label only (not proof of external delivery). Cannot be set to Sent when appointment status is Cancelled, Missed, or Rescheduled."
         },
         "notes": {
           "type": "string",

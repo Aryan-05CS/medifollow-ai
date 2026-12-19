@@ -515,8 +515,8 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
                           )}
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-                          {apt.date} · {apt.time} · {apt.doctorName} · {apt.repeatFrequency} · Reminder:{' '}
-                          {apt.reminderStatus}
+                          {apt.date} · {apt.time} · {apt.doctorName} · {apt.repeatFrequency} · Reminder Workflow:{' '}
+                          {apt.reminderStatus} (Workflow Label Only)
                         </div>
                         {updatedActor && (
                           <div className="text-[11px] text-slate-500 mt-0.5">

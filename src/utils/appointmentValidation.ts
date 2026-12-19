@@ -5,8 +5,22 @@ export interface AppointmentValidationErrors {
   date?: string;
   time?: string;
   type?: string;
+  reminderStatus?: string;
   notes?: string;
   general?: string;
+}
+
+export const REMINDER_SENT_DISALLOWED_STATUSES = [
+  'Cancelled',
+  'Missed',
+  'Rescheduled',
+] as const;
+
+export function isReminderSentAllowedForStatus(status?: string): boolean {
+  if (!status) return true;
+  return !REMINDER_SENT_DISALLOWED_STATUSES.includes(
+    status as (typeof REMINDER_SENT_DISALLOWED_STATUSES)[number]
+  );
 }
 
 export function isValidAppointmentDateFormat(dateStr: string): boolean {
@@ -29,6 +43,7 @@ export function validateAppointmentInput(input: {
   time: string;
   type: string;
   repeatFrequency: string;
+  status?: string;
   reminderStatus: string;
   notes: string;
   existingAppointments?: Appointment[];
@@ -61,6 +76,22 @@ export function validateAppointmentInput(input: {
   ];
   if (!validTypes.includes(input.type as FollowUpType)) {
     errors.type = 'Selected appointment type is invalid.';
+  }
+
+  const validReminderStatuses: ReminderStatus[] = [
+    'Scheduled',
+    'Sent',
+    'Pending',
+    'Not Configured',
+  ];
+  if (!validReminderStatuses.includes(input.reminderStatus as ReminderStatus)) {
+    errors.reminderStatus = 'Selected reminder workflow status is invalid.';
+  } else if (
+    input.reminderStatus === 'Sent' &&
+    !isReminderSentAllowedForStatus(input.status)
+  ) {
+    errors.reminderStatus =
+      'Reminder workflow status cannot be set to "Sent" when an appointment is Cancelled, Missed, or Rescheduled.';
   }
 
   if (input.notes && input.notes.length > 500) {

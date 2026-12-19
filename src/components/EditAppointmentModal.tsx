@@ -6,6 +6,10 @@ import {
   ReminderStatus,
   RepeatFrequency,
 } from '../types';
+import {
+  isReminderSentAllowedForStatus,
+  validateAppointmentInput,
+} from '../utils/appointmentValidation';
 
 interface EditAppointmentModalProps {
   appointment: Appointment | null;
@@ -18,13 +22,19 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   onClose,
   onSave,
 }) => {
-  const [date, setDate] = useState('');
-  const [time, setTime] = useState('10:30 AM');
-  const [type, setType] = useState<FollowUpType>('Routine Follow-Up');
-  const [repeatFrequency, setRepeatFrequency] = useState<RepeatFrequency>('Monthly');
-  const [reminderStatus, setReminderStatus] = useState<ReminderStatus>('Scheduled');
-  const [status, setStatus] = useState<Appointment['status']>('Scheduled');
-  const [notes, setNotes] = useState('');
+  const [date, setDate] = useState(appointment?.date ?? '');
+  const [time, setTime] = useState(appointment?.time ?? '10:30 AM');
+  const [type, setType] = useState<FollowUpType>(appointment?.type ?? 'Routine Follow-Up');
+  const [repeatFrequency, setRepeatFrequency] = useState<RepeatFrequency>(
+    appointment?.repeatFrequency ?? 'Monthly'
+  );
+  const [reminderStatus, setReminderStatus] = useState<ReminderStatus>(
+    appointment?.reminderStatus ?? 'Scheduled'
+  );
+  const [status, setStatus] = useState<Appointment['status']>(
+    appointment?.status ?? 'Scheduled'
+  );
+  const [notes, setNotes] = useState(appointment?.notes ?? '');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -42,10 +52,42 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
   if (!appointment) return null;
 
+  const sentAllowed = isReminderSentAllowedForStatus(status);
+
+  const handleStatusChange = (nextStatus: Appointment['status']) => {
+    setStatus(nextStatus);
+    if (!isReminderSentAllowedForStatus(nextStatus) && reminderStatus === 'Sent') {
+      setReminderStatus('Not Configured');
+    }
+    if (error) setError('');
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!date) {
       setError('Please select a valid appointment date.');
+      return;
+    }
+
+    const validationErrors = validateAppointmentInput({
+      patientId: appointment.patientId,
+      date,
+      time,
+      type,
+      repeatFrequency,
+      status,
+      reminderStatus,
+      notes: notes.trim(),
+    });
+    const firstError =
+      validationErrors.reminderStatus ||
+      validationErrors.date ||
+      validationErrors.time ||
+      validationErrors.type ||
+      validationErrors.notes ||
+      validationErrors.general;
+    if (firstError) {
+      setError(firstError);
       return;
     }
 
@@ -159,7 +201,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
               </label>
               <select
                 value={status}
-                onChange={(e) => setStatus(e.target.value as Appointment['status'])}
+                onChange={(e) => handleStatusChange(e.target.value as Appointment['status'])}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
               >
                 <option value="Scheduled">Scheduled</option>
@@ -192,18 +234,28 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Reminder Status
+                Reminder Workflow Status
               </label>
               <select
                 value={reminderStatus}
-                onChange={(e) => setReminderStatus(e.target.value as ReminderStatus)}
+                onChange={(e) => {
+                  setReminderStatus(e.target.value as ReminderStatus);
+                  if (error) setError('');
+                }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
               >
-                <option value="Scheduled">Scheduled</option>
-                <option value="Sent">Sent</option>
-                <option value="Pending">Pending</option>
+                <option value="Scheduled">Scheduled (Workflow Label)</option>
+                <option value="Sent" disabled={!sentAllowed}>
+                  {sentAllowed
+                    ? 'Sent (Manual Workflow Label Only)'
+                    : 'Sent (Unavailable for Cancelled/Missed/Rescheduled)'}
+                </option>
+                <option value="Pending">Pending (Workflow Label)</option>
                 <option value="Not Configured">Not Configured</option>
               </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Workflow Label Only — No External Message Sent. Cannot be set to Sent for Cancelled, Missed, or Rescheduled appointments.
+              </p>
             </div>
           </div>
 

@@ -281,13 +281,13 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                 onChange={(e) => setReminderStatus(e.target.value as ReminderStatus)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
               >
-                <option value="Scheduled">Scheduled</option>
-                <option value="Sent">Sent</option>
-                <option value="Pending">Pending</option>
+                <option value="Scheduled">Scheduled (Workflow Label)</option>
+                <option value="Sent">Sent (Manual Workflow Label Only)</option>
+                <option value="Pending">Pending (Workflow Label)</option>
                 <option value="Not Configured">Not Configured</option>
               </select>
               <p className="text-[11px] text-slate-500 mt-1">
-                Workflow label only; automated delivery is configured separately.
+                Workflow Label Only — No External Message Sent. Mock dispatch simulations are tracked separately in Reminder Delivery Center.
               </p>
             </div>
           </div>
@@ -424,7 +424,8 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                     <span>{apt.doctorName}</span>
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1">
-                      Reminder: <StatusIndicator status={apt.reminderStatus} />
+                      Reminder Workflow: <StatusIndicator status={apt.reminderStatus} />
+                      <span className="text-[10px] text-slate-400">(Workflow Label Only)</span>
                     </span>
                     <span aria-hidden="true">·</span>
                     <span
@@ -447,7 +448,7 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  {apt.status !== 'Completed' && apt.reminderStatus !== 'Sent' && (
+                  {apt.status !== 'Completed' && (
                     onDispatchMockReminder ? (
                       <button
                         type="button"
@@ -456,21 +457,24 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                           onDispatchMockReminder(apt, eligibility.recommendedLeadTime)
                         }
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 disabled:border-slate-200 transition-colors whitespace-nowrap"
-                        title={eligibility.reasonLabel}
+                        title={`${eligibility.reasonLabel} (Simulated Only — No External Message Sent)`}
                       >
                         <Bell className="w-3.5 h-3.5" />
-                        <span>{isDispatching ? 'Dispatching...' : 'Mock Dispatch'}</span>
+                        <span>{isDispatching ? 'Simulating...' : 'Mock Dispatch'}</span>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => onUpdateReminder(apt.id, 'Sent')}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
-                        title="Send Reminder"
-                      >
-                        <Bell className="w-3.5 h-3.5" />
-                        <span>Reminder</span>
-                      </button>
+                      !['Cancelled', 'Missed', 'Rescheduled'].includes(apt.status) &&
+                      apt.reminderStatus !== 'Sent' && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateReminder(apt.id, 'Sent')}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+                          title="Mark manual workflow label (No External Message Sent)"
+                        >
+                          <Bell className="w-3.5 h-3.5" />
+                          <span>Workflow: Sent</span>
+                        </button>
+                      )
                     )
                   )}
                   {apt.status !== 'Completed' && apt.status !== 'Cancelled' && (

@@ -242,6 +242,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                   <div className="shrink-0 text-right">
                     <StatusIndicator status={apt.reminderStatus} />
+                    <div className="text-[10px] text-slate-400">Workflow Label Only</div>
                   </div>
                 </div>
               ))}

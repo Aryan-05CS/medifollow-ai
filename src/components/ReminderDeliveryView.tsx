@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Info,
@@ -13,6 +14,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { auth } from '../firebase';
+import {
+  formatReminderApiError,
+  formatReminderCaughtError,
+} from '../utils/reminderErrors';
 
 interface ReminderDeliveryViewProps {
   clinicId: string;
@@ -45,6 +50,27 @@ export interface DeliveryLogItem {
   retryBlockedReason?: string | null;
 }
 
+export interface ReservationItem {
+  reservationId: string;
+  clinicId: string;
+  originalLogId: string;
+  retryRequestId: string;
+  status: 'processing' | 'completed' | 'interrupted' | 'stale';
+  isStale?: boolean;
+  requiresAttention?: boolean;
+  reservedByUid: string;
+  createdAt: string;
+  completedAt?: string;
+  resolvedByUid?: string;
+  resolvedAt?: string;
+  success?: boolean;
+  attemptStatus?: string;
+  attemptId?: string;
+  providerReference?: string;
+  storageType?: 'in_memory_temporary';
+  isInMemory?: boolean;
+}
+
 function getBlockedReasonLabel(item: DeliveryLogItem): string {
   switch (item.retryBlockedReason) {
     case 'OUTCOME_UNKNOWN':
@@ -60,11 +86,46 @@ function getBlockedReasonLabel(item: DeliveryLogItem): string {
   }
 }
 
+export function getReservationBadgeInfo(res: ReservationItem): {
+  label: string;
+  badgeClass: string;
+} {
+  if (res.status === 'completed') {
+    return {
+      label: 'Completed',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    };
+  }
+  if (res.status === 'interrupted') {
+    return {
+      label: 'Interrupted (Resolved)',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    };
+  }
+  if (res.status === 'stale') {
+    return {
+      label: 'Stale (Resolved)',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    };
+  }
+  if (res.isStale) {
+    return {
+      label: 'Stale (>5m Timeout)',
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    };
+  }
+  return {
+    label: 'Processing',
+    badgeClass: 'bg-sky-50 text-sky-800 border-sky-200',
+  };
+}
+
 export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
   clinicId,
 }) => {
   const [logs, setLogs] = useState<DeliveryLogItem[]>([]);
   const [attempts, setAttempts] = useState<DeliveryLogItem[]>([]);
+  const [reservations, setReservations] = useState<ReservationItem[]>([]);
   const [maxRetryPolicy, setMaxRetryPolicy] = useState<number>(2);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +135,11 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
   const [retrying, setRetrying] = useState(false);
   const [retryResultMsg, setRetryResultMsg] = useState<{ success: boolean; text: string } | null>(null);
 
+  const [resolveTarget, setResolveTarget] = useState<ReservationItem | null>(null);
+  const [resolutionChoice, setResolutionChoice] = useState<'stale' | 'interrupted'>('stale');
+  const [resolving, setResolving] = useState(false);
+  const [resolveResultMsg, setResolveResultMsg] = useState<{ success: boolean; text: string } | null>(null);
+
   const fetchLogs = useCallback(async () => {
     if (!clinicId) return;
     setLoading(true);
@@ -81,7 +147,13 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
     try {
       const user = auth.currentUser;
       if (!user) {
-        throw new Error('You must be signed in.');
+        setError(
+          formatReminderApiError({
+            status: 401,
+            code: 'UNAUTHENTICATED',
+          })
+        );
+        return;
       }
       const idToken = await user.getIdToken();
 
@@ -92,16 +164,28 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
       });
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to load reminder delivery logs.');
+        setError(
+          formatReminderApiError({
+            status: res.status,
+            code: errJson.code,
+            error: errJson.error,
+            message: errJson.message,
+            fallback: 'Failed to load reminder delivery logs.',
+          })
+        );
+        return;
       }
       const data = await res.json();
       setLogs(data.logs ?? []);
       setAttempts(data.attempts ?? []);
+      setReservations(data.reservations ?? []);
       if (typeof data.policy?.maxRetryAttempts === 'number') {
         setMaxRetryPolicy(data.policy.maxRetryAttempts);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(
+        formatReminderCaughtError(err, 'Failed to load reminder delivery logs.')
+      );
     } finally {
       setLoading(false);
     }
@@ -152,6 +236,13 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
     });
   }, [logs, attempts, logPolicyById, maxRetryPolicy]);
 
+  const attentionReservations = useMemo(() => {
+    const hasNeedsAttention = reservations.some(
+      (r) => r.requiresAttention || r.status === 'processing' || r.status === 'stale' || r.status === 'interrupted'
+    );
+    return hasNeedsAttention ? reservations : [];
+  }, [reservations]);
+
   const metrics = useMemo(() => {
     const total = combinedItems.length;
     const successful = combinedItems.filter(
@@ -184,7 +275,11 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
     try {
       const user = auth.currentUser;
       if (!user) {
-        throw new Error('You must be signed in.');
+        setRetryResultMsg({
+          success: false,
+          text: formatReminderApiError({ status: 401, code: 'UNAUTHENTICATED' }),
+        });
+        return;
       }
       const idToken = await user.getIdToken();
 
@@ -203,29 +298,124 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
               : `retry-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || data.message || 'Failed to retry reminder delivery.');
+        setRetryResultMsg({
+          success: false,
+          text: formatReminderApiError({
+            status: res.status,
+            code: data.code,
+            error: data.error,
+            message: data.message,
+            fallback: 'Failed to retry mock reminder delivery.',
+          }),
+        });
+        await fetchLogs();
+        return;
       }
-      setRetryResultMsg({
-        success: Boolean(data.success),
-        text: data.success
-          ? 'Mock reminder successfully re-dispatched!'
-          : data.message || 'Retry attempt failed or outcome is uncertain.',
-      });
-      await fetchLogs();
-      setTimeout(() => {
-        setRetryTarget(null);
-        setRetryResultMsg(null);
-      }, 2000);
+
+      if (data.success) {
+        setRetryResultMsg({
+          success: true,
+          text: 'Mock Dispatch Successful (Simulated Only) — No External Message Sent.',
+        });
+        await fetchLogs();
+        setTimeout(() => {
+          setRetryTarget(null);
+          setRetryResultMsg(null);
+        }, 2000);
+      } else {
+        setRetryResultMsg({
+          success: false,
+          text: formatReminderApiError({
+            status: res.status,
+            code: data.code,
+            error: data.error,
+            message: data.message,
+            fallback: 'Mock retry attempt failed — No External Message Sent.',
+          }),
+        });
+        await fetchLogs();
+      }
     } catch (err) {
       setRetryResultMsg({
         success: false,
-        text: err instanceof Error ? err.message : String(err),
+        text: formatReminderCaughtError(err, 'Failed to execute mock reminder retry.'),
       });
       await fetchLogs();
     } finally {
       setRetrying(false);
+    }
+  };
+
+  const handleOpenResolveModal = (resItem: ReservationItem) => {
+    setResolveTarget(resItem);
+    setResolutionChoice(resItem.isStale ? 'stale' : 'interrupted');
+    setResolveResultMsg(null);
+  };
+
+  const handleConfirmResolveReservation = async () => {
+    if (!resolveTarget) return;
+    setResolving(true);
+    setResolveResultMsg(null);
+    try {
+      const user = auth.currentUser;
+      if (!user) {
+        setResolveResultMsg({
+          success: false,
+          text: formatReminderApiError({ status: 401, code: 'UNAUTHENTICATED' }),
+        });
+        return;
+      }
+      const idToken = await user.getIdToken();
+
+      const res = await fetch(
+        `/api/reminders/reservations/${encodeURIComponent(resolveTarget.reservationId)}/resolve`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            clinicId,
+            resolution: resolutionChoice,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setResolveResultMsg({
+          success: false,
+          text: formatReminderApiError({
+            status: res.status,
+            code: data.code,
+            error: data.error,
+            message: data.message,
+            fallback: 'Unable to resolve reservation.',
+          }),
+        });
+        await fetchLogs();
+        return;
+      }
+
+      setResolveResultMsg({
+        success: true,
+        text: `Reservation marked "${data.status ?? resolutionChoice}". Parent delivery is recorded as outcome_unknown with retries permanently blocked (does not prove delivery).`,
+      });
+      await fetchLogs();
+      setTimeout(() => {
+        setResolveTarget(null);
+        setResolveResultMsg(null);
+      }, 2200);
+    } catch (err) {
+      setResolveResultMsg({
+        success: false,
+        text: formatReminderCaughtError(err, 'Failed to resolve reservation.'),
+      });
+      await fetchLogs();
+    } finally {
+      setResolving(false);
     }
   };
 
@@ -270,7 +460,7 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
         <div>
           <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Reminder Delivery Center</h2>
           <p className="text-sm text-slate-500 mt-1">
-            Monitor mock reminder dispatches, historical delivery logs, and policy-bounded retries with live consent checks.
+            Monitor mock reminder dispatches (Simulated Only — No External Message Sent), historical delivery logs, and policy-bounded retries.
           </p>
         </div>
         <button
@@ -288,10 +478,10 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
         <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
         <div className="space-y-1.5">
           <p className="font-semibold text-amber-950">
-            Mock-Only Delivery & Server-Authoritative In-Memory Trust Boundary
+            Mock-Only Delivery (No External Message Sent) & Server-Authoritative In-Memory Trust Boundary
           </p>
           <p className="text-amber-800 leading-relaxed">
-            This environment uses <span className="font-semibold">MockReminderAdapter</span> only (no real email, SMS, WhatsApp, or push providers are connected). Direct client writes to Firestore delivery logs, retry attempts, and reservations are denied by security rules; existing historical logs remain read-only in Firestore, while new mock dispatches and retry attempts are stored in server-authoritative memory and are lost on server restart or across multiple instances.
+            This environment uses <span className="font-semibold">MockReminderAdapter</span> only (no real email, SMS, WhatsApp, or push providers are connected). Direct client writes to Firestore delivery logs, retry attempts, and reservations are denied by security rules; existing historical logs remain read-only in Firestore, while new mock dispatches, retry reservations, and retry attempts are stored in server-authoritative memory and are lost on server restart or across multiple instances.
           </p>
           <p className="text-amber-900 font-medium flex items-center gap-1.5">
             <Info className="w-3.5 h-3.5 text-amber-700 shrink-0" />
@@ -313,7 +503,7 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
         </div>
         <div className="bg-white rounded-xl p-5 border border-slate-200 shadow-xs flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Simulated / Delivered</p>
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Simulated Only / Historical</p>
             <p className="text-2xl font-bold text-emerald-600 mt-1">{metrics.successful}</p>
           </div>
           <div className="p-3 bg-emerald-50 text-emerald-600 rounded-xl">
@@ -339,6 +529,83 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* In-Memory Reservations Requiring Attention */}
+      {attentionReservations.length > 0 && (
+        <div className="bg-white rounded-xl border border-amber-200 shadow-xs overflow-hidden">
+          <div className="px-5 py-4 bg-amber-50/70 border-b border-amber-200 flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                In-Memory Reservations Requiring Attention
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Resolving a stale or interrupted reservation marks its parent delivery as{' '}
+                <code className="font-mono">outcome_unknown</code>, permanently blocks further retries, and{' '}
+                <span className="font-semibold">does not prove delivery</span>.
+              </p>
+            </div>
+          </div>
+          <div className="divide-y divide-slate-200">
+            {attentionReservations.map((resItem) => {
+              const badge = getReservationBadgeInfo(resItem);
+              const canResolve =
+                resItem.status === 'processing' ||
+                (resItem.status === 'interrupted' && !resItem.resolvedByUid);
+
+              return (
+                <div
+                  key={resItem.reservationId}
+                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border ${badge.badgeClass}`}
+                      >
+                        {badge.label}
+                      </span>
+                      <span className="text-xs font-mono text-slate-700">
+                        Log: {resItem.originalLogId}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        Res: {resItem.reservationId.slice(0, 16)}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Started {resItem.createdAt ? new Date(resItem.createdAt).toLocaleString() : 'N/A'}
+                      {resItem.resolvedAt && (
+                        <span>
+                          {' '}
+                          · Resolved {new Date(resItem.resolvedAt).toLocaleString()} (outcome_unknown; retries blocked)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="shrink-0">
+                    {canResolve ? (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenResolveModal(resItem)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 text-white rounded-lg text-xs font-medium hover:bg-amber-700 transition shadow-xs"
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        Resolve Stale / Interrupted
+                      </button>
+                    ) : (
+                      <span className="text-xs text-slate-500 font-medium">
+                        {resItem.status === 'completed'
+                          ? 'Reservation Completed'
+                          : 'Resolved (Retries Permanently Blocked)'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -428,10 +695,17 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
                       </td>
                       <td className="py-3.5 px-4">
                         {isSuccess ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            {item.status === 'simulated' ? 'Simulated (Mock)' : item.status}
-                          </span>
+                          <div className="space-y-1">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {item.status === 'simulated'
+                                ? 'Mock Dispatch Successful (Simulated Only)'
+                                : item.status}
+                            </span>
+                            {item.status === 'simulated' && (
+                              <p className="text-[10px] text-slate-500">No External Message Sent</p>
+                            )}
+                          </div>
                         ) : isOutcomeUnknown ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
                             <AlertCircle className="w-3.5 h-3.5" />
@@ -518,20 +792,20 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
               <div>
                 <h3 className="text-lg font-bold text-slate-900">Confirm Mock Reminder Retry</h3>
                 <p className="text-xs text-slate-500">
-                  Retry {(retryTarget.retryAttemptCount ?? 0) + 1} of {retryTarget.maxRetryAttempts ?? maxRetryPolicy} permitted retries
+                  Retry {(retryTarget.retryAttemptCount ?? 0) + 1} of {retryTarget.maxRetryAttempts ?? maxRetryPolicy} permitted retries (Simulated Only — No External Message Sent)
                 </p>
               </div>
             </div>
 
             <div className="bg-slate-50 rounded-xl p-4 text-sm text-slate-600 space-y-2 border border-slate-200">
               <p>
-                You are about to retry sending this failed <span className="font-semibold capitalize">{retryTarget.channel}</span> mock reminder.
+                You are about to retry simulating this failed <span className="font-semibold capitalize">{retryTarget.channel}</span> mock reminder.
               </p>
               <ul className="list-disc pl-5 text-xs text-slate-500 space-y-1">
                 <li>Re-verifies explicit patient reminder consent (<code className="font-mono">reminderOptIn === true</code>).</li>
                 <li>Confirms the patient is active and not archived (<code className="font-mono">recordStatus</code> &amp; <code className="font-mono">status</code>).</li>
                 <li>Enforces single active retry lock and max {maxRetryPolicy}-retry cap per original delivery.</li>
-                <li>Records an in-memory retry attempt without altering historical Firestore logs.</li>
+                <li>Records an in-memory retry attempt without sending real external messages or altering historical Firestore logs.</li>
               </ul>
             </div>
 
@@ -562,6 +836,91 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
               >
                 {retrying && <RefreshCcw className="w-4 h-4 animate-spin" />}
                 {retrying ? 'Retrying...' : 'Confirm Retry'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stale / Interrupted Reservation Resolution Confirmation Modal */}
+      {resolveTarget && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="resolve-reservation-title"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="p-3 bg-amber-50 text-amber-600 rounded-xl">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 id="resolve-reservation-title" className="text-lg font-bold text-slate-900">
+                  Confirm Reservation Resolution
+                </h3>
+                <p className="text-xs text-slate-500 font-mono">
+                  Log: {resolveTarget.originalLogId}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-amber-50/70 rounded-xl p-4 text-xs text-amber-950 space-y-2 border border-amber-200">
+              <p className="font-semibold">Important Safety &amp; Audit Impact:</p>
+              <ul className="list-disc pl-5 space-y-1 text-amber-900">
+                <li>
+                  Marks the parent delivery as <code className="font-mono font-semibold">outcome_unknown</code>.
+                </li>
+                <li>Permanently blocks further automatic or manual retries for this delivery.</li>
+                <li>
+                  Resolving <span className="font-semibold">does not prove delivery</span> and never converts an uncertain outcome into success.
+                </li>
+              </ul>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Resolution Classification
+              </label>
+              <select
+                value={resolutionChoice}
+                onChange={(e) => setResolutionChoice(e.target.value as 'stale' | 'interrupted')}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+              >
+                <option value="stale">Mark Stale (&gt;5m timeout)</option>
+                <option value="interrupted">Mark Interrupted</option>
+              </select>
+            </div>
+
+            {resolveResultMsg && (
+              <div
+                className={`p-3 rounded-xl text-xs font-medium ${
+                  resolveResultMsg.success
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                }`}
+              >
+                {resolveResultMsg.text}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setResolveTarget(null)}
+                disabled={resolving}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-sm font-medium text-slate-700 hover:bg-slate-50 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmResolveReservation}
+                disabled={resolving}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-amber-600 text-white rounded-xl text-sm font-medium hover:bg-amber-700 transition shadow-sm disabled:opacity-50"
+              >
+                {resolving && <RefreshCcw className="w-4 h-4 animate-spin" />}
+                {resolving ? 'Resolving...' : 'Confirm & Mark outcome_unknown'}
               </button>
             </div>
           </div>

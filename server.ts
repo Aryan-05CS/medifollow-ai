@@ -1235,12 +1235,18 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
 
     try {
       const { clinicId, resolution } = req.body;
+      if (resolution !== 'stale' && resolution !== 'interrupted') {
+        return res.status(400).json({
+          code: 'INVALID_RESOLUTION',
+          error: 'Resolution must be either "stale" or "interrupted".',
+        });
+      }
       const result = await resolveStaleReservation(
         restClient,
         {
           clinicId: String(clinicId ?? ''),
           reservationId: String(req.params.reservationId ?? ''),
-          resolution: resolution === 'interrupted' ? 'interrupted' : 'stale',
+          resolution,
           uid: caller.uid,
           idToken: caller.idToken,
         },

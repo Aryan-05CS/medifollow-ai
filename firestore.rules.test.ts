@@ -2984,7 +2984,143 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderRetryReservations', RESERVATION_ID))
     );
   });
+
+  it('21. Phase 7D.5 Appointment Reminder Status Security: blocks Sent on Cancelled/Missed/Rescheduled, enforces clinic isolation & actor attribution, and preserves valid updates', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const ctxB = await seedClinicWithOwner(USER_B_UID, 'beta@example.org', CLINIC_B);
+    const dbA = ctxA.firestore();
+    const dbB = ctxB.firestore();
+    const CLINICIAN_A_UID = 'uid-clinician-alpha-7d5';
+
+    // Seed an active clinician member in Clinic A
+    await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+      const adminDb = adminCtx.firestore();
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'members', CLINICIAN_A_UID), {
+        uid: CLINICIAN_A_UID,
+        clinicId: CLINIC_A,
+        email: 'clinician@example.org',
+        displayName: 'Clinician A',
+        role: 'clinician',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      });
+    });
+    const clinicianDb = testEnv
+      .authenticatedContext(CLINICIAN_A_UID, { email: 'clinician@example.org', email_verified: true })
+      .firestore();
+
+    await assertSucceeds(
+      setDoc(
+        doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-7D5-PAT'),
+        buildPatientPayload(CLINIC_A, 'MF-7D5-PAT', USER_A_UID)
+      )
+    );
+
+    await assertSucceeds(
+      setDoc(
+        doc(dbA, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-1'),
+        buildAppointmentPayload(CLINIC_A, 'APT-7D5-1', 'MF-7D5-PAT', USER_A_UID)
+      )
+    );
+
+    // 1. Active clinic member can update valid reminderStatus when appointment is Scheduled
+    await assertSucceeds(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-1'), {
+        reminderStatus: 'Pending',
+        updatedByUid: CLINICIAN_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-1'), {
+        reminderStatus: 'Sent',
+        updatedByUid: CLINICIAN_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 2. Non-member / cross-clinic user cannot update reminderStatus
+    await assertFails(
+      updateDoc(doc(dbB, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-1'), {
+        reminderStatus: 'Pending',
+        updatedByUid: USER_B_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 3. Cancelled, Missed, and Rescheduled appointments cannot be created or updated with reminderStatus == 'Sent'
+    for (const disallowedStatus of ['Cancelled', 'Missed', 'Rescheduled'] as const) {
+      await assertFails(
+        setDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'appointments', `APT-BAD-${disallowedStatus}`), {
+          ...buildAppointmentPayload(CLINIC_A, `APT-BAD-${disallowedStatus}`, 'MF-7D5-PAT', CLINICIAN_A_UID),
+          status: disallowedStatus,
+          reminderStatus: 'Sent',
+        })
+      );
+
+      // Cannot move Scheduled + Sent -> disallowedStatus while keeping reminderStatus == 'Sent'
+      await assertFails(
+        updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-1'), {
+          status: disallowedStatus,
+          updatedByUid: CLINICIAN_A_UID,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+
+    // Valid Cancelled appointment with non-Sent reminderStatus succeeds, and cannot subsequently be set to Sent
+    await assertSucceeds(
+      setDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-CANC'), {
+        ...buildAppointmentPayload(CLINIC_A, 'APT-7D5-CANC', 'MF-7D5-PAT', CLINICIAN_A_UID),
+        status: 'Cancelled',
+        reminderStatus: 'Not Configured',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-CANC'), {
+        reminderStatus: 'Sent',
+        updatedByUid: CLINICIAN_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 4. Unauthorized field tampering & actor spoofing are denied
+    await assertFails(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-1'), {
+        createdByUid: CLINICIAN_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-1'), {
+        reminderStatus: 'Pending',
+        updatedByUid: USER_A_UID, // spoofed actor UID
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 5. Existing valid appointment updates (including Completed appointment owner update) still succeed
+    await assertSucceeds(
+      updateDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-1'), {
+        status: 'Completed',
+        reminderStatus: 'Sent',
+        completedByUid: CLINICIAN_A_UID,
+        updatedByUid: CLINICIAN_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A, 'appointments', 'APT-7D5-1'), {
+        notes: 'Owner verified completion note.',
+        updatedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
 });
+
 
 
 

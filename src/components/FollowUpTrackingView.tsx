@@ -301,7 +301,7 @@ export const FollowUpTrackingView: React.FC<FollowUpTrackingViewProps> = ({
                           <div className="text-[11px] text-slate-500">
                             {scheduledDatePassed
                               ? `Scheduled date passed (${activeApt.date}) · ${activeApt.type}`
-                              : `${activeApt.type} (${activeApt.reminderStatus})`}
+                              : `${activeApt.type} (Workflow Label: ${activeApt.reminderStatus})`}
                           </div>
                         )}
                         {followUpDatePassed && (

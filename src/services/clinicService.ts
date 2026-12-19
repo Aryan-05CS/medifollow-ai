@@ -582,6 +582,14 @@ export async function createAppointmentDoc(
   patientStatus: FollowUpStatus,
   activity?: ActivityItem
 ): Promise<void> {
+  if (
+    apt.reminderStatus === 'Sent' &&
+    ['Cancelled', 'Missed', 'Rescheduled'].includes(apt.status)
+  ) {
+    throw new Error(
+      'Reminder workflow status cannot be set to "Sent" when appointment status is Cancelled, Missed, or Rescheduled.'
+    );
+  }
   const batch = writeBatch(db);
   const aptRef = doc(db, 'clinics', clinicId, 'appointments', apt.id);
   const patientRef = doc(db, 'clinics', clinicId, 'patients', apt.patientId);
@@ -639,6 +647,14 @@ export async function updateAppointmentDoc(
   },
   options?: AtomicActivityOptions
 ): Promise<void> {
+  if (
+    apt.reminderStatus === 'Sent' &&
+    ['Cancelled', 'Missed', 'Rescheduled'].includes(apt.status)
+  ) {
+    throw new Error(
+      'Reminder workflow status cannot be set to "Sent" when appointment status is Cancelled, Missed, or Rescheduled.'
+    );
+  }
   const batch = writeBatch(db);
   const aptRef = doc(db, 'clinics', clinicId, 'appointments', apt.id);
 

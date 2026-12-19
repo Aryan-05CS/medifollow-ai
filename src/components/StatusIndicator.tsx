@@ -16,11 +16,20 @@ export const StatusIndicator: React.FC<StatusIndicatorProps> = ({ status }) => {
   switch (status) {
     case 'Completed':
     case 'Reviewed':
-    case 'Sent':
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 whitespace-nowrap">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
           <span>{status}</span>
+        </span>
+      );
+    case 'Sent':
+      return (
+        <span
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 whitespace-nowrap"
+          title="Workflow label only — No External Message Sent"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+          <span>Sent (Workflow Label)</span>
         </span>
       );
     case 'Upcoming':

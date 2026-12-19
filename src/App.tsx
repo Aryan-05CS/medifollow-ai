@@ -47,6 +47,7 @@ import {
   PatientFirestoreCursor,
   UserClinicProfile,
   archivePatientDoc,
+  createActivityDoc,
   createAppointmentDoc,
   createCheckInDoc,
   createClinicWorkspace,
@@ -67,6 +68,14 @@ import {
   updatePatientNotesAndStatusDoc,
   updatePatientReminderConsentDoc,
 } from './services/clinicService';
+import {
+  isReminderSentAllowedForStatus,
+  validateAppointmentInput,
+} from './utils/appointmentValidation';
+import {
+  formatReminderApiError,
+  formatReminderCaughtError,
+} from './utils/reminderErrors';
 import {
   allocateUniquePatientId,
   canArchiveOrRestorePatient,
@@ -1175,6 +1184,24 @@ export default function App() {
     setIsSaving(true);
     try {
       const isOverdue = input.date < clinicTodayIso;
+      const targetStatus: Appointment['status'] = isOverdue ? 'Overdue' : 'Scheduled';
+      const validationErrors = validateAppointmentInput({
+        patientId: patient.id,
+        date: input.date,
+        time: input.time,
+        type: input.type,
+        repeatFrequency: input.repeatFrequency,
+        status: targetStatus,
+        reminderStatus: input.reminderStatus,
+        notes: input.notes,
+        existingAppointments: appointments,
+      });
+      const firstValidationError = Object.values(validationErrors)[0];
+      if (firstValidationError) {
+        showFeedback('error', firstValidationError);
+        return;
+      }
+
       const newApt: Appointment = {
         id: `APT-${Date.now()}`,
         patientId: patient.id,
@@ -1184,7 +1211,7 @@ export default function App() {
         time: input.time,
         type: input.type,
         repeatFrequency: input.repeatFrequency,
-        status: isOverdue ? 'Overdue' : 'Scheduled',
+        status: targetStatus,
         reminderStatus: input.reminderStatus,
         notes: input.notes,
       };
@@ -1226,6 +1253,16 @@ export default function App() {
 
   const handleUpdateAppointment = async (updated: Appointment) => {
     if (!firebaseUser || !activeClinicId) return;
+    if (
+      updated.reminderStatus === 'Sent' &&
+      !isReminderSentAllowedForStatus(updated.status)
+    ) {
+      showFeedback(
+        'error',
+        'Reminder workflow status cannot be set to "Sent" when an appointment is Cancelled, Missed, or Rescheduled.'
+      );
+      return;
+    }
     setIsSaving(true);
     try {
       const prevApt = appointments.find((a) => a.id === updated.id);
@@ -1371,12 +1408,23 @@ export default function App() {
     const apt = appointments.find((a) => a.id === appointmentId);
     if (!apt) return;
 
+    if (
+      reminderStatus === 'Sent' &&
+      !isReminderSentAllowedForStatus(apt.status)
+    ) {
+      showFeedback(
+        'error',
+        'Reminder workflow status cannot be set to "Sent" when an appointment is Cancelled, Missed, or Rescheduled.'
+      );
+      return;
+    }
+
     setIsSaving(true);
     try {
       const activity = buildActivityRecord({
         type: 'appointment',
-        title: `Reminder marked "${reminderStatus}" for ${apt.patientName}`,
-        detail: `${apt.date} at ${apt.time} · ${apt.type}`,
+        title: `Reminder workflow label marked "${reminderStatus}" for ${apt.patientName}`,
+        detail: `${apt.date} at ${apt.time} · ${apt.type} (Workflow Label Only — No External Message Sent)`,
         patientId: apt.patientId,
       });
       await updateAppointmentDoc(
@@ -1385,11 +1433,14 @@ export default function App() {
         undefined,
         { uid: firebaseUser.uid, activity }
       );
-      showFeedback('success', `Reminder marked "${reminderStatus}" for ${apt.patientName}.`);
+      showFeedback(
+        'success',
+        `Reminder workflow label marked "${reminderStatus}" for ${apt.patientName} (Workflow Label Only — No External Message Sent).`
+      );
     } catch (err) {
       showFeedback(
         'error',
-        formatFirestoreErrorMessage(err, 'Failed to update reminder status.')
+        formatFirestoreErrorMessage(err, 'Failed to update reminder workflow label.')
       );
     } finally {
       setIsSaving(false);
@@ -1425,48 +1476,59 @@ export default function App() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(
-          data.error || data.message || 'Failed to dispatch mock reminder.'
+        showFeedback(
+          'error',
+          formatReminderApiError({
+            status: res.status,
+            code: data.code,
+            error: data.error,
+            message: data.message,
+            fallback: 'Failed to simulate mock reminder dispatch.',
+          })
         );
+        return;
       }
 
       if (data.alreadyDispatched) {
         showFeedback(
           'success',
-          `Mock ${channel.toUpperCase()} reminder for ${appointment.patientName} (${leadTime}) was already recorded in server memory.`
+          `Mock Dispatch Already Recorded (Simulated Only) — No External Message Sent. In-memory ${channel.toUpperCase()} simulation log retained for ${appointment.patientName} (${leadTime} window).`
         );
         return;
       }
 
       if (data.success) {
-        if (appointment.reminderStatus !== 'Sent') {
-          const activity = buildActivityRecord({
-            type: 'appointment',
-            title: `Mock ${channel.toUpperCase()} reminder simulated for ${appointment.patientName}`,
-            detail: `${appointment.date} at ${appointment.time} · ${leadTime} window (MockReminderAdapter, in-memory temporary log).`,
-            patientId: appointment.patientId,
-          });
-          await updateAppointmentDoc(
-            activeClinicId,
-            { ...appointment, reminderStatus: 'Sent' },
-            undefined,
-            { uid: firebaseUser.uid, activity }
-          );
-        }
+        // Option 1: Mock dispatch must NOT write appointment.reminderStatus = 'Sent'.
+        // Record an accurate simulation activity log in Firestore instead.
+        const activity = buildActivityRecord({
+          type: 'appointment',
+          title: `Mock ${channel.toUpperCase()} reminder simulated for ${appointment.patientName}`,
+          detail: `${appointment.date} at ${appointment.time} · ${leadTime} window — Mock Dispatch Successful (Simulated Only; No External Message Sent; in-memory temporary log).`,
+          patientId: appointment.patientId,
+        });
+        await createActivityDoc(activeClinicId, firebaseUser.uid, activity).catch(() => undefined);
         showFeedback(
           'success',
-          `Mock ${channel.toUpperCase()} reminder simulated for ${appointment.patientName} (${leadTime} window). Recorded in server memory; inspect in Reminder Delivery Center.`
+          `Mock Dispatch Successful (Simulated Only) — No External Message Sent. Recorded in server memory for ${appointment.patientName} (${leadTime} window); inspect in Reminder Delivery Center.`
         );
       } else {
-        showFeedback(
-          'error',
-          `Mock ${channel.toUpperCase()} dispatch recorded status "${data.delivery?.status ?? 'failed'}" for ${appointment.patientName}. Open Reminder Delivery Center to inspect or retry.`
-        );
+        const failureMsg = data.code
+          ? formatReminderApiError({
+              status: res.status,
+              code: data.code,
+              error: data.error,
+              message: data.message,
+            })
+          : `Mock ${channel.toUpperCase()} dispatch recorded status "${data.delivery?.status ?? 'failed'}" for ${appointment.patientName} — No External Message Sent. Open Reminder Delivery Center to inspect.`;
+        showFeedback('error', failureMsg);
       }
     } catch (err) {
       showFeedback(
         'error',
-        err instanceof Error ? err.message : 'Failed to dispatch mock reminder.'
+        formatReminderCaughtError(
+          err,
+          'Unable to reach the reminder simulation service. Refresh Reminder Delivery Center to verify status.'
+        )
       );
     } finally {
       setDispatchingReminderApptId(null);
@@ -1543,6 +1605,8 @@ export default function App() {
           const updatedApt: Appointment = {
             ...apt,
             status: 'Missed',
+            reminderStatus:
+              apt.reminderStatus === 'Sent' ? 'Not Configured' : apt.reminderStatus,
             updatedByUid: actorUid,
           };
           const nextAppointments = appointments.map((a) =>
