@@ -105,6 +105,8 @@ export interface InflightReservation {
   reservedByUid: string;
   createdAt: string; // ISO string
   completedAt?: string;
+  resolvedByUid?: string;
+  resolvedAt?: string;
   success?: boolean;
   attemptStatus?: string;
   attemptId?: string;
@@ -362,7 +364,8 @@ export class InMemoryRetryManager {
   resolveReservation(
     clinicId: string,
     reservationId: string,
-    resolution: 'stale' | 'interrupted'
+    resolution: 'stale' | 'interrupted',
+    resolvedByUid?: string
   ): InflightReservation {
     const existing = this.reservationsById.get(reservationId);
     if (!existing || existing.clinicId !== clinicId) {
@@ -376,6 +379,8 @@ export class InMemoryRetryManager {
       );
     }
     existing.status = resolution;
+    existing.resolvedByUid = resolvedByUid;
+    existing.resolvedAt = new Date().toISOString();
 
     // Resolving a stale or interrupted reservation explicitly marks the original delivery
     // as outcome_unknown and never re-enables silent or manual retries.
@@ -469,17 +474,35 @@ export async function dispatchAppointmentReminder(
     );
   }
 
-  // 2. Fetch clinic settings for timezone & name
+  // 2. Fetch clinic settings for timezone, lead times, notifications & name
   const clinicDoc = await restClient.getDocument<{
     clinicName?: string;
     timezone?: string;
     reminderLeadTimes?: string[];
+    notifications?: { upcomingReminders?: boolean };
   }>(`clinics/${clinicId}`, req.idToken);
 
   if (!clinicDoc) {
     throw new PortalServiceError(404, 'CLINIC_NOT_FOUND', 'Clinic not found.');
   }
   const clinicName = clinicDoc.data.clinicName ?? 'Clinic';
+  if (clinicDoc.data.notifications?.upcomingReminders === false) {
+    throw new PortalServiceError(
+      400,
+      'REMINDER_NOTIFICATIONS_DISABLED',
+      'Upcoming appointment reminders are disabled in clinic notification settings.'
+    );
+  }
+  if (
+    Array.isArray(clinicDoc.data.reminderLeadTimes) &&
+    !clinicDoc.data.reminderLeadTimes.includes(leadTime)
+  ) {
+    throw new PortalServiceError(
+      400,
+      'LEAD_TIME_NOT_ENABLED',
+      `Reminder lead time "${leadTime}" is not enabled in clinic settings.`
+    );
+  }
 
   // 3. Fetch appointment document
   const apptDoc = await restClient.getDocument<{
@@ -502,9 +525,9 @@ export async function dispatchAppointmentReminder(
     throw new PortalServiceError(400, 'INVALID_APPOINTMENT', 'Appointment is missing patient reference.');
   }
 
-  // Verify appointment status is not cancelled, archived, or completed
+  // Verify appointment status is eligible (Scheduled or Overdue only)
   const apptStatus = (apptData.status ?? '').toLowerCase();
-  if (['cancelled', 'archived', 'completed'].includes(apptStatus)) {
+  if (['cancelled', 'archived', 'completed', 'missed', 'rescheduled'].includes(apptStatus)) {
     throw new PortalServiceError(
       400,
       'APPOINTMENT_NOT_ELIGIBLE',
@@ -837,6 +860,7 @@ export async function listClinicReminderLogs(
     const success = Boolean(data.success);
     const state = retryManager.getDeliveryState(clinicId, doc.id);
     const retryMeta = buildRetryEligibilityMetadata({ id: doc.id, status, success }, state);
+    const rawRef = data.providerReference ? String(data.providerReference) : undefined;
     return {
       id: doc.id,
       clinicId: data.clinicId,
@@ -846,8 +870,10 @@ export async function listClinicReminderLogs(
       channel: data.channel ?? 'email',
       status,
       success,
-      providerReference: data.providerReference
-        ? String(data.providerReference).slice(0, 30) + '...'
+      providerReference: rawRef
+        ? rawRef.length > 30
+          ? `${rawRef.slice(0, 30)}...`
+          : rawRef
         : undefined,
       deliveredAt: data.deliveredAt,
       createdAt: data.createdAt,
@@ -878,7 +904,11 @@ export async function listClinicReminderLogs(
   let logs: Array<Record<string, unknown>> = [
     ...inMemoryMockLogs,
     ...historicalLogs.filter((l) => !seenIds.has(l.id)),
-  ];
+  ].sort((a, b) => {
+    const timeA = a.createdAt ? new Date(String(a.createdAt)).getTime() : 0;
+    const timeB = b.createdAt ? new Date(String(b.createdAt)).getTime() : 0;
+    return (Number.isNaN(timeB) ? 0 : timeB) - (Number.isNaN(timeA) ? 0 : timeA);
+  });
 
   let attempts: Array<Record<string, unknown>> = retryManager.getAttempts(clinicId);
 
@@ -1206,7 +1236,7 @@ export async function retryReminderDelivery(
   }
   const apptData = apptDoc.data;
   const apptStatus = (apptData.status ?? '').toLowerCase();
-  if (['cancelled', 'archived', 'completed'].includes(apptStatus)) {
+  if (['cancelled', 'archived', 'completed', 'missed', 'rescheduled'].includes(apptStatus)) {
     throw new PortalServiceError(
       400,
       'APPOINTMENT_NOT_ELIGIBLE',
@@ -1389,7 +1419,13 @@ export async function resolveStaleReservation(
     resolution?: 'stale' | 'interrupted';
   },
   retryManager: InMemoryRetryManager = defaultRetryManager
-): Promise<{ success: boolean; reservationId: string; status: string }> {
+): Promise<{
+  success: boolean;
+  reservationId: string;
+  status: string;
+  resolvedByUid?: string;
+  resolvedAt?: string;
+}> {
   const clinicId = assertValidId(options.clinicId, 'INVALID_CLINIC_ID', 'clinic ID');
   const reservationId = assertValidId(options.reservationId, 'INVALID_RESERVATION_ID', 'reservation ID');
 
@@ -1406,11 +1442,13 @@ export async function resolveStaleReservation(
   }
 
   const resolution = options.resolution ?? 'stale';
-  const resolved = retryManager.resolveReservation(clinicId, reservationId, resolution);
+  const resolved = retryManager.resolveReservation(clinicId, reservationId, resolution, options.uid);
 
   return {
     success: true,
     reservationId,
     status: resolved.status,
+    resolvedByUid: resolved.resolvedByUid,
+    resolvedAt: resolved.resolvedAt,
   };
 }

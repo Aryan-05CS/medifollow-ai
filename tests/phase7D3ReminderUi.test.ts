@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   createPortalApp,
   type PortalAppDependencies,
@@ -14,6 +16,9 @@ import {
   InMemoryRetryManager,
   MAX_RETRY_ATTEMPTS_PER_DELIVERY,
 } from '../server/reminderDispatcher.ts';
+import { FollowUpSchedulerView } from '../src/components/FollowUpSchedulerView.tsx';
+import { ReminderDeliveryView } from '../src/components/ReminderDeliveryView.tsx';
+import type { Appointment, Patient } from '../src/types.ts';
 
 interface CapturedFetchCall {
   url: string;
@@ -2030,6 +2035,220 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
       assert.equal(logsJson.attempts.length, 1);
       assert.equal(logsJson.attempts[0].originalLogId, dispatchJson.logId);
       assert.equal(logsJson.attempts[0].attemptNumber, 2);
+    });
+  });
+
+  it('Phase 7D.3.3: ReminderDeliveryView and FollowUpSchedulerView SSR render mock-only notices, eligibility badges, and Mock Dispatch controls', () => {
+    const deliveryHtml = renderToStaticMarkup(
+      React.createElement(ReminderDeliveryView, { clinicId: 'clinic-1' })
+    );
+    assert.match(deliveryHtml, /Reminder Delivery Center/);
+    assert.match(deliveryHtml, /MockReminderAdapter/);
+    assert.match(deliveryHtml, /lost on server restart/);
+    assert.match(deliveryHtml, /Maximum 2 retry attempts/);
+
+    const optedInPatient: Patient = {
+      id: 'pat-opted-in',
+      name: 'Alice OptIn',
+      age: 42,
+      phone: '555-0100',
+      email: 'alice@example.com',
+      careCategory: 'Type 2 Diabetes Care',
+      assignedDoctorId: 'doc-1',
+      assignedDoctorName: 'Dr. Patel',
+      lastAppointment: '2026-11-01',
+      nextFollowUp: '2026-12-20',
+      status: 'Upcoming',
+      preferredChannel: 'SMS Reminder',
+      clinicNotes: [],
+      recordStatus: 'active',
+      reminderOptIn: true,
+    };
+
+    const optedOutPatient: Patient = {
+      ...optedInPatient,
+      id: 'pat-opted-out',
+      name: 'Bob NoOptIn',
+      reminderOptIn: false,
+    };
+
+    const appointments: Appointment[] = [
+      {
+        id: 'apt-due-24h',
+        patientId: 'pat-opted-in',
+        patientName: 'Alice OptIn',
+        doctorName: 'Dr. Patel',
+        date: '2026-12-20',
+        time: '10:30 AM',
+        type: 'Routine Follow-Up',
+        repeatFrequency: 'Monthly',
+        status: 'Scheduled',
+        reminderStatus: 'Scheduled',
+        notes: '',
+      },
+      {
+        id: 'apt-no-optin',
+        patientId: 'pat-opted-out',
+        patientName: 'Bob NoOptIn',
+        doctorName: 'Dr. Patel',
+        date: '2026-12-19',
+        time: '09:30 AM',
+        type: 'A1C Lab Review',
+        repeatFrequency: 'One-time',
+        status: 'Scheduled',
+        reminderStatus: 'Scheduled',
+        notes: '',
+      },
+    ];
+
+    const schedulerHtml = renderToStaticMarkup(
+      React.createElement(FollowUpSchedulerView, {
+        patients: [optedInPatient, optedOutPatient],
+        appointments,
+        clinicTimezone: 'Asia/Kolkata',
+        todayIso: '2026-12-19',
+        reminderLeadTimes: ['24h', 'due_today'],
+        upcomingRemindersEnabled: true,
+        onDispatchMockReminder: () => {},
+        onCreateAppointment: () => {},
+        onUpdateReminder: () => {},
+        onCompleteAppointment: () => {},
+        onEditAppointment: () => {},
+        onDeleteAppointment: () => {},
+        onSelectPatient: () => {},
+      })
+    );
+
+    assert.match(schedulerHtml, /24h window/);
+    assert.match(schedulerHtml, /No reminder opt-in/);
+    assert.match(schedulerHtml, /Mock Dispatch/);
+  });
+
+  it('Phase 7D.3.3: resolveStaleReservation records resolvedByUid/resolvedAt, rejects completed reservations, and listClinicReminderLogs sorts newest-first without truncating short providerReferences', async () => {
+    const preSeededManager = new InMemoryRetryManager();
+    preSeededManager.acquireReservation({
+      reservationId: 'res-completed-guard',
+      clinicId: 'clinic-1',
+      originalLogId: 'log-completed-guard',
+      retryRequestId: 'req-completed-guard',
+      status: 'completed',
+      reservedByUid: 'clinician-uid-1',
+      createdAt: '2026-12-19T01:00:00Z',
+      completedAt: '2026-12-19T01:00:05Z',
+      success: true,
+    });
+    preSeededManager.acquireReservation({
+      reservationId: 'res-stale-audit',
+      clinicId: 'clinic-1',
+      originalLogId: 'log-stale-audit',
+      retryRequestId: 'req-stale-audit',
+      status: 'processing',
+      reservedByUid: 'clinician-uid-1',
+      createdAt: '2026-12-19T01:00:00Z',
+    });
+
+    let memberStatus = 'active';
+    const fetchHandler: MockFetchHandler = (call) => {
+      if (call.url.includes('/members/clinician-uid-1')) {
+        return {
+          status: 200,
+          body: {
+            name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/members/clinician-uid-1',
+            fields: { uid: { stringValue: 'clinician-uid-1' }, status: { stringValue: memberStatus } },
+          },
+        };
+      }
+      if (call.url.includes(':runQuery')) {
+        return {
+          status: 200,
+          body: [
+            {
+              document: {
+                name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/reminderDeliveryLogs/log-older',
+                fields: {
+                  clinicId: { stringValue: 'clinic-1' },
+                  appointmentId: { stringValue: 'apt-old' },
+                  patientId: { stringValue: 'pat-old' },
+                  channel: { stringValue: 'email' },
+                  status: { stringValue: 'failed' },
+                  success: { booleanValue: false },
+                  providerReference: { stringValue: 'short-ref-12' },
+                  createdAt: { stringValue: '2026-12-18T10:00:00Z' },
+                },
+              },
+            },
+            {
+              document: {
+                name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/reminderDeliveryLogs/log-newer',
+                fields: {
+                  clinicId: { stringValue: 'clinic-1' },
+                  appointmentId: { stringValue: 'apt-new' },
+                  patientId: { stringValue: 'pat-new' },
+                  channel: { stringValue: 'sms' },
+                  status: { stringValue: 'simulated' },
+                  success: { booleanValue: true },
+                  providerReference: { stringValue: '12345678901234567890123456789012345' },
+                  createdAt: { stringValue: '2026-12-19T10:00:00Z' },
+                },
+              },
+            },
+          ],
+        };
+      }
+      return { status: 404, body: { error: { message: 'Not found' } } };
+    };
+
+    await withTestServer({ fetchHandler, retryManager: preSeededManager }, async (baseUrl) => {
+      // Cannot resolve an already-completed reservation
+      const alreadyDoneRes = await fetch(`${baseUrl}/api/reminders/reservations/res-completed-guard/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer clinician-verified-1234567890',
+        },
+        body: JSON.stringify({ clinicId: 'clinic-1', resolution: 'stale' }),
+      });
+      assert.equal(alreadyDoneRes.status, 409);
+      assert.equal(((await alreadyDoneRes.json()) as any).code, 'RESERVATION_ALREADY_COMPLETED');
+
+      // Revoked member cannot resolve stale reservation
+      memberStatus = 'revoked';
+      const revokedRes = await fetch(`${baseUrl}/api/reminders/reservations/res-stale-audit/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer clinician-verified-1234567890',
+        },
+        body: JSON.stringify({ clinicId: 'clinic-1', resolution: 'stale' }),
+      });
+      assert.equal(revokedRes.status, 403);
+      assert.equal(((await revokedRes.json()) as any).code, 'FORBIDDEN_CLINIC_MEMBER');
+
+      // Active member resolves stale reservation and records resolvedByUid / resolvedAt
+      memberStatus = 'active';
+      const okRes = await fetch(`${baseUrl}/api/reminders/reservations/res-stale-audit/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer clinician-verified-1234567890',
+        },
+        body: JSON.stringify({ clinicId: 'clinic-1', resolution: 'stale' }),
+      });
+      assert.equal(okRes.status, 200);
+      const okJson: any = await okRes.json();
+      assert.equal(okJson.resolvedByUid, 'clinician-uid-1');
+      assert.ok(okJson.resolvedAt);
+
+      // Logs sorted newest-first; short providerReference is NOT suffixed with '...'
+      const logsRes = await fetch(`${baseUrl}/api/reminders/logs?clinicId=clinic-1`, {
+        headers: { Authorization: 'Bearer clinician-verified-1234567890' },
+      });
+      assert.equal(logsRes.status, 200);
+      const logsJson: any = await logsRes.json();
+      assert.equal(logsJson.logs[0].id, 'log-newer');
+      assert.equal(logsJson.logs[1].id, 'log-older');
+      assert.equal(logsJson.logs[1].providerReference, 'short-ref-12');
+      assert.equal(logsJson.logs[0].providerReference, '123456789012345678901234567890...');
     });
   });
 });

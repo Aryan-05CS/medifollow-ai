@@ -15,6 +15,7 @@ import {
   getClinicTodayIso,
   resolveClinicTimezone,
 } from '../utils/reminderPreferences';
+import { computeAppointmentReminderEligibility } from '../utils/reminderEligibility';
 import { StatusIndicator } from './StatusIndicator';
 
 interface FollowUpSchedulerViewProps {
@@ -24,6 +25,12 @@ interface FollowUpSchedulerViewProps {
   clinicTimezone?: string;
   todayIso?: string;
   reminderLeadTimes?: ReminderLeadTime[];
+  upcomingRemindersEnabled?: boolean;
+  dispatchingAppointmentId?: string | null;
+  onDispatchMockReminder?: (
+    appointment: Appointment,
+    leadTime: ReminderLeadTime
+  ) => Promise<void> | void;
   onCreateAppointment: (input: {
     patientId: string;
     date: string;
@@ -49,6 +56,9 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
   clinicTimezone,
   todayIso,
   reminderLeadTimes,
+  upcomingRemindersEnabled = true,
+  dispatchingAppointmentId,
+  onDispatchMockReminder,
   onCreateAppointment,
   onUpdateReminder,
   onCompleteAppointment,
@@ -355,7 +365,34 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {visibleList.map((apt) => (
+            {visibleList.map((apt) => {
+              const patient = patients.find((p) => p.id === apt.patientId);
+              const eligibility = computeAppointmentReminderEligibility({
+                appointment: apt,
+                patient,
+                clinicTimezone: resolvedTz,
+                reminderLeadTimes,
+                todayIso: activeTodayIso,
+                upcomingRemindersEnabled,
+              });
+              const isDispatching = dispatchingAppointmentId === apt.id;
+              const windowBadgeLabel = eligibility.eligible
+                ? eligibility.inLeadTimeWindow
+                  ? eligibility.matchedLeadTime === 'due_today'
+                    ? 'Due today window'
+                    : eligibility.matchedLeadTime === '24h'
+                    ? '24h window'
+                    : '48h window'
+                  : `Mock window (${eligibility.recommendedLeadTime})`
+                : eligibility.reasonCode === 'PATIENT_CONSENT_REQUIRED'
+                ? 'No reminder opt-in'
+                : eligibility.reasonCode === 'PATIENT_ARCHIVED'
+                ? 'Archived patient'
+                : eligibility.reasonCode === 'NOTIFICATIONS_DISABLED'
+                ? 'Reminders disabled'
+                : 'Ineligible';
+
+              return (
               <div
                 key={apt.id}
                 className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
@@ -389,6 +426,19 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                     <span className="inline-flex items-center gap-1">
                       Reminder: <StatusIndicator status={apt.reminderStatus} />
                     </span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      title={eligibility.reasonLabel}
+                      className={
+                        eligibility.eligible && eligibility.inLeadTimeWindow
+                          ? 'text-teal-700 font-medium'
+                          : eligibility.eligible
+                          ? 'text-slate-600'
+                          : 'text-amber-700'
+                      }
+                    >
+                      {windowBadgeLabel}
+                    </span>
                   </div>
 
                   {apt.notes && (
@@ -398,15 +448,30 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   {apt.status !== 'Completed' && apt.reminderStatus !== 'Sent' && (
-                    <button
-                      type="button"
-                      onClick={() => onUpdateReminder(apt.id, 'Sent')}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
-                      title="Send Reminder"
-                    >
-                      <Bell className="w-3.5 h-3.5" />
-                      <span>Reminder</span>
-                    </button>
+                    onDispatchMockReminder ? (
+                      <button
+                        type="button"
+                        disabled={!eligibility.eligible || isDispatching}
+                        onClick={() =>
+                          onDispatchMockReminder(apt, eligibility.recommendedLeadTime)
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 disabled:border-slate-200 transition-colors whitespace-nowrap"
+                        title={eligibility.reasonLabel}
+                      >
+                        <Bell className="w-3.5 h-3.5" />
+                        <span>{isDispatching ? 'Dispatching...' : 'Mock Dispatch'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateReminder(apt.id, 'Sent')}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+                        title="Send Reminder"
+                      >
+                        <Bell className="w-3.5 h-3.5" />
+                        <span>Reminder</span>
+                      </button>
+                    )
                   )}
                   {apt.status !== 'Completed' && apt.status !== 'Cancelled' && (
                     <button
@@ -439,7 +504,8 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

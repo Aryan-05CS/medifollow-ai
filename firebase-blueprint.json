@@ -1144,6 +1144,100 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ReminderDeliveryLog": {
+      "title": "ReminderDeliveryLog",
+      "description": "Historical clinic-scoped reminder delivery log baseline. Active clinic members have read-only access; direct client writes are denied in firestore.rules, while new mock dispatches remain in server-authoritative memory.",
+      "type": "object",
+      "properties": {
+        "clinicId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "appointmentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "patientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "leadTime": {
+          "type": "string",
+          "enum": ["48h", "24h", "due_today"]
+        },
+        "channel": {
+          "type": "string",
+          "enum": ["email", "sms", "push", "whatsapp"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["simulated", "delivered", "failed", "outcome_unknown"]
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "providerReference": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "dispatchedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "clinicId",
+        "appointmentId",
+        "patientId",
+        "channel",
+        "status",
+        "success"
+      ]
+    },
+    "ReminderDeliveryAttempt": {
+      "title": "ReminderDeliveryAttempt",
+      "description": "Legacy delivery attempt collection permanently locked (allow read, write: if false) to prevent client forgery. Active mock retry attempts are stored in server-authoritative memory.",
+      "type": "object",
+      "properties": {
+        "clinicId": { "type": "string" },
+        "originalLogId": { "type": "string" },
+        "appointmentId": { "type": "string" },
+        "patientId": { "type": "string" },
+        "channel": { "type": "string" },
+        "attemptNumber": { "type": "integer" },
+        "status": { "type": "string" },
+        "success": { "type": "boolean" },
+        "initiatedByUid": { "type": "string" },
+        "retryRequestId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clinicId", "originalLogId", "status", "success"]
+    },
+    "ReminderRetryReservation": {
+      "title": "ReminderRetryReservation",
+      "description": "Legacy retry reservation collection permanently locked (allow read, write: if false). Retry concurrency reservations are managed exclusively in server-authoritative Node.js memory.",
+      "type": "object",
+      "properties": {
+        "clinicId": { "type": "string" },
+        "originalLogId": { "type": "string" },
+        "retryRequestId": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["processing", "completed", "interrupted", "stale"]
+        },
+        "reservedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clinicId", "originalLogId", "retryRequestId", "status"]
     }
   },
   "firestore": {
@@ -1186,6 +1280,18 @@
     "/clinics/{clinicId}/activities/{activityId}": {
       "schema": { "$ref": "#/entities/ActivityRecord" },
       "description": "Clinic coordination activity feed items belonging to a specific clinic."
+    },
+    "/clinics/{clinicId}/reminderDeliveryLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ReminderDeliveryLog" },
+      "description": "Read-only historical clinic reminder delivery logs; direct client create, update, and delete are denied."
+    },
+    "/clinics/{clinicId}/reminderDeliveryAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ReminderDeliveryAttempt" },
+      "description": "Locked collection (all client read and write access denied); active mock retry attempts reside in server memory."
+    },
+    "/clinics/{clinicId}/reminderRetryReservations/{reservationId}": {
+      "schema": { "$ref": "#/entities/ReminderRetryReservation" },
+      "description": "Locked collection (all client read and write access denied); retry concurrency locks reside in server memory."
     },
     "/portalPublicInvites/{tokenHash}": {
       "schema": { "$ref": "#/entities/PortalPublicInvite" },

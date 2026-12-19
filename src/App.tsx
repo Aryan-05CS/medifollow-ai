@@ -35,6 +35,7 @@ import {
   ModuleId,
   Patient,
   PortalInvitation,
+  ReminderLeadTime,
   ReminderStatus,
   RepeatFrequency,
   StaffRole,
@@ -209,6 +210,7 @@ export default function App() {
   const [reminderConsentBusyPatientId, setReminderConsentBusyPatientId] = useState<string | null>(
     null
   );
+  const [dispatchingReminderApptId, setDispatchingReminderApptId] = useState<string | null>(null);
   const lifecycleActionLock = useRef(false);
 
   const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
@@ -264,6 +266,7 @@ export default function App() {
     setConfirmState(null);
     setLifecycleBusyPatientId(null);
     setReminderConsentBusyPatientId(null);
+    setDispatchingReminderApptId(null);
     lifecycleActionLock.current = false;
     setFeedback(null);
     setListenerError(null);
@@ -1393,6 +1396,83 @@ export default function App() {
     }
   };
 
+  const handleDispatchMockReminder = async (
+    appointment: Appointment,
+    leadTime: ReminderLeadTime
+  ) => {
+    if (!firebaseUser || !activeClinicId) return;
+    if (dispatchingReminderApptId) return;
+
+    const patient = patients.find((p) => p.id === appointment.patientId);
+    const channel: 'email' | 'sms' =
+      patient?.preferredChannel === 'SMS Reminder' ? 'sms' : 'email';
+
+    setDispatchingReminderApptId(appointment.id);
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      const res = await fetch('/api/reminders/dispatch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          clinicId: activeClinicId,
+          appointmentId: appointment.id,
+          leadTime,
+          channel,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data.error || data.message || 'Failed to dispatch mock reminder.'
+        );
+      }
+
+      if (data.alreadyDispatched) {
+        showFeedback(
+          'success',
+          `Mock ${channel.toUpperCase()} reminder for ${appointment.patientName} (${leadTime}) was already recorded in server memory.`
+        );
+        return;
+      }
+
+      if (data.success) {
+        if (appointment.reminderStatus !== 'Sent') {
+          const activity = buildActivityRecord({
+            type: 'appointment',
+            title: `Mock ${channel.toUpperCase()} reminder simulated for ${appointment.patientName}`,
+            detail: `${appointment.date} at ${appointment.time} · ${leadTime} window (MockReminderAdapter, in-memory temporary log).`,
+            patientId: appointment.patientId,
+          });
+          await updateAppointmentDoc(
+            activeClinicId,
+            { ...appointment, reminderStatus: 'Sent' },
+            undefined,
+            { uid: firebaseUser.uid, activity }
+          );
+        }
+        showFeedback(
+          'success',
+          `Mock ${channel.toUpperCase()} reminder simulated for ${appointment.patientName} (${leadTime} window). Recorded in server memory; inspect in Reminder Delivery Center.`
+        );
+      } else {
+        showFeedback(
+          'error',
+          `Mock ${channel.toUpperCase()} dispatch recorded status "${data.delivery?.status ?? 'failed'}" for ${appointment.patientName}. Open Reminder Delivery Center to inspect or retry.`
+        );
+      }
+    } catch (err) {
+      showFeedback(
+        'error',
+        err instanceof Error ? err.message : 'Failed to dispatch mock reminder.'
+      );
+    } finally {
+      setDispatchingReminderApptId(null);
+    }
+  };
+
   const handleCompleteAppointment = async (appointmentId: string) => {
     if (!firebaseUser || !activeClinicId) return;
     const apt = appointments.find((a) => a.id === appointmentId);
@@ -2351,6 +2431,9 @@ export default function App() {
                   clinicTimezone={resolvedClinicTimezone}
                   todayIso={clinicTodayIso}
                   reminderLeadTimes={settings.reminderLeadTimes}
+                  upcomingRemindersEnabled={settings.notifications.upcomingReminders}
+                  dispatchingAppointmentId={dispatchingReminderApptId}
+                  onDispatchMockReminder={handleDispatchMockReminder}
                   onCreateAppointment={handleCreateAppointment}
                   onUpdateReminder={handleUpdateReminder}
                   onCompleteAppointment={handleCompleteAppointment}
