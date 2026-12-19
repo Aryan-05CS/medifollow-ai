@@ -29,7 +29,8 @@ interface FollowUpSchedulerViewProps {
   dispatchingAppointmentId?: string | null;
   onDispatchMockReminder?: (
     appointment: Appointment,
-    leadTime: ReminderLeadTime
+    leadTime: ReminderLeadTime,
+    channel?: 'email' | 'sms'
   ) => Promise<void> | void;
   onCreateAppointment: (input: {
     patientId: string;
@@ -377,19 +378,27 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
               });
               const isDispatching = dispatchingAppointmentId === apt.id;
               const windowBadgeLabel = eligibility.eligible
-                ? eligibility.inLeadTimeWindow
-                  ? eligibility.matchedLeadTime === 'due_today'
-                    ? 'Due today window'
-                    : eligibility.matchedLeadTime === '24h'
-                    ? '24h window'
-                    : '48h window'
-                  : `Mock window (${eligibility.recommendedLeadTime})`
+                ? eligibility.matchedLeadTime === 'due_today'
+                  ? 'Due today window'
+                  : eligibility.matchedLeadTime === '24h'
+                  ? '24h window'
+                  : '48h window'
                 : eligibility.reasonCode === 'PATIENT_CONSENT_REQUIRED'
                 ? 'No reminder opt-in'
                 : eligibility.reasonCode === 'PATIENT_ARCHIVED'
                 ? 'Archived patient'
                 : eligibility.reasonCode === 'NOTIFICATIONS_DISABLED'
                 ? 'Reminders disabled'
+                : eligibility.reasonCode === 'OUTSIDE_LEAD_TIME_WINDOW'
+                ? 'Outside reminder window'
+                : eligibility.reasonCode === 'LEAD_TIME_NOT_ENABLED' ||
+                  eligibility.reasonCode === 'LEAD_TIME_DISABLED'
+                ? 'Window disabled'
+                : eligibility.reasonCode === 'MISSING_CONTACT_DESTINATION'
+                ? 'Missing valid contact'
+                : eligibility.reasonCode === 'CHANNEL_MISMATCH' ||
+                  eligibility.reasonCode === 'UNSUPPORTED_CHANNEL'
+                ? 'Unsupported channel'
                 : 'Ineligible';
 
               return (
@@ -452,15 +461,32 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                     onDispatchMockReminder ? (
                       <button
                         type="button"
-                        disabled={!eligibility.eligible || isDispatching}
-                        onClick={() =>
-                          onDispatchMockReminder(apt, eligibility.recommendedLeadTime)
+                        disabled={
+                          !eligibility.eligible ||
+                          !eligibility.matchedLeadTime ||
+                          !eligibility.resolvedChannel ||
+                          isDispatching
                         }
+                        onClick={() => {
+                          if (eligibility.matchedLeadTime && eligibility.resolvedChannel) {
+                            onDispatchMockReminder(
+                              apt,
+                              eligibility.matchedLeadTime,
+                              eligibility.resolvedChannel
+                            );
+                          }
+                        }}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 disabled:border-slate-200 transition-colors whitespace-nowrap"
                         title={`${eligibility.reasonLabel} (Simulated Only — No External Message Sent)`}
                       >
                         <Bell className="w-3.5 h-3.5" />
-                        <span>{isDispatching ? 'Simulating...' : 'Mock Dispatch'}</span>
+                        <span>
+                          {isDispatching
+                            ? 'Simulating...'
+                            : eligibility.resolvedChannel
+                            ? `Mock Dispatch (${eligibility.resolvedChannel === 'sms' ? 'SMS' : 'Email'})`
+                            : 'Mock Dispatch'}
+                        </span>
                       </button>
                     ) : (
                       !['Cancelled', 'Missed', 'Rescheduled'].includes(apt.status) &&

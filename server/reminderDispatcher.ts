@@ -6,11 +6,35 @@ import type {
   ReminderPayload,
   DeliveryResult,
 } from './reminderAdapter.ts';
+import {
+  computeReminderLeadTimeForAppointment,
+  validateMockReminderChannelForPatient,
+} from '../src/utils/reminderEligibility.ts';
+import {
+  getClinicTodayIso,
+  resolveClinicTimezone,
+} from '../src/utils/reminderPreferences.ts';
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export const MAX_RETRY_ATTEMPTS_PER_DELIVERY = 2;
 export const RESERVATION_STALE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+
+export const DEFAULT_RETRY_MANAGER_CAPACITY = {
+  maxMockLogsPerClinic: 200,
+  maxAttemptsPerClinic: 400,
+  maxCompletedReservationsPerClinic: 200,
+  maxProtectedDeliveryStatesPerClinic: 500,
+  maxInFlightDispatches: 500,
+} as const;
+
+export interface RetryManagerCapacityConfig {
+  maxMockLogsPerClinic?: number;
+  maxAttemptsPerClinic?: number;
+  maxCompletedReservationsPerClinic?: number;
+  maxProtectedDeliveryStatesPerClinic?: number;
+  maxInFlightDispatches?: number;
+}
 
 function assertValidId(value: unknown, code: string, label: string): string {
   if (
@@ -40,10 +64,15 @@ export interface DispatchReminderRequest {
   channel?: 'email' | 'sms' | 'push' | 'whatsapp';
   uid: string;
   idToken: string;
+  now?: Date;
 }
 
 export interface DispatchReminderResult {
+  httpStatus?: number;
   success: boolean;
+  code?: string;
+  error?: string;
+  message?: string;
   appointmentId: string;
   patientId: string;
   leadTime: string;
@@ -51,6 +80,7 @@ export interface DispatchReminderResult {
   delivery: DeliveryResult;
   logId: string;
   alreadyDispatched?: boolean;
+  isInterrupted?: boolean;
   storageType?: 'in_memory_temporary' | 'firestore_permanent';
   isInMemory?: boolean;
 }
@@ -154,7 +184,8 @@ export type ReservationAcquireFailureReason =
   | 'DELIVERY_IN_PROGRESS'
   | 'ALREADY_SUCCEEDED'
   | 'OUTCOME_UNKNOWN'
-  | 'MAX_ATTEMPTS_REACHED';
+  | 'MAX_ATTEMPTS_REACHED'
+  | 'CAPACITY_EXCEEDED';
 
 export class InMemoryRetryManager {
   private reservationsById = new Map<string, InflightReservation>();
@@ -164,11 +195,111 @@ export class InMemoryRetryManager {
   private mockLogsByClinic = new Map<string, InMemoryMockLog[]>();
   private mockLogsByKey = new Map<string, InMemoryMockLog>(); // `${clinicId}:${logId}`
   private inFlightDispatches = new Set<string>(); // `${clinicId}:${logId}`
+  private readonly capacity: Required<RetryManagerCapacityConfig>;
+
+  constructor(config: RetryManagerCapacityConfig = {}) {
+    this.capacity = {
+      maxMockLogsPerClinic: Math.max(
+        1,
+        config.maxMockLogsPerClinic ?? DEFAULT_RETRY_MANAGER_CAPACITY.maxMockLogsPerClinic
+      ),
+      maxAttemptsPerClinic: Math.max(
+        1,
+        config.maxAttemptsPerClinic ?? DEFAULT_RETRY_MANAGER_CAPACITY.maxAttemptsPerClinic
+      ),
+      maxCompletedReservationsPerClinic: Math.max(
+        1,
+        config.maxCompletedReservationsPerClinic ??
+          DEFAULT_RETRY_MANAGER_CAPACITY.maxCompletedReservationsPerClinic
+      ),
+      maxProtectedDeliveryStatesPerClinic: Math.max(
+        1,
+        config.maxProtectedDeliveryStatesPerClinic ??
+          DEFAULT_RETRY_MANAGER_CAPACITY.maxProtectedDeliveryStatesPerClinic
+      ),
+      maxInFlightDispatches: Math.max(
+        1,
+        config.maxInFlightDispatches ?? DEFAULT_RETRY_MANAGER_CAPACITY.maxInFlightDispatches
+      ),
+    };
+  }
+
+  private countProtectedDeliveryStatesForClinic(clinicId: string): number {
+    let count = 0;
+    for (const state of this.deliveryStateByKey.values()) {
+      if (state.clinicId === clinicId) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private isMockLogProtected(log: InMemoryMockLog): boolean {
+    const key = `${log.clinicId}:${log.id}`;
+    if (this.inFlightDispatches.has(key)) return true;
+    if (String(log.status ?? '').toLowerCase() === 'outcome_unknown') return true;
+    const state = this.deliveryStateByKey.get(key);
+    if (!state) return false;
+    return state.inFlightReservationId !== null || state.terminalOutcome === 'outcome_unknown';
+  }
+
+  private pruneMockLogsForClinic(clinicId: string): void {
+    const list = this.mockLogsByClinic.get(clinicId);
+    if (!list || list.length <= this.capacity.maxMockLogsPerClinic) return;
+
+    // First evict oldest completed/succeeded display logs; only then oldest unprotected failed logs.
+    // Never evict outcome_unknown logs, active dispatches, or logs with active retries.
+    for (let pass = 0; pass < 2 && list.length > this.capacity.maxMockLogsPerClinic; pass += 1) {
+      for (let i = list.length - 1; i >= 0 && list.length > this.capacity.maxMockLogsPerClinic; i -= 1) {
+        const candidate = list[i];
+        if (this.isMockLogProtected(candidate)) continue;
+        const isCompletedSuccess =
+          candidate.success === true ||
+          candidate.status === 'simulated' ||
+          candidate.status === 'delivered';
+        if (pass === 0 && !isCompletedSuccess) continue;
+        list.splice(i, 1);
+        this.mockLogsByKey.delete(`${candidate.clinicId}:${candidate.id}`);
+      }
+    }
+  }
+
+  private pruneCompletedReservationsForClinic(clinicId: string): void {
+    const completedForClinic: InflightReservation[] = [];
+    for (const res of this.reservationsById.values()) {
+      if (res.clinicId === clinicId && res.status === 'completed') {
+        completedForClinic.push(res);
+      }
+    }
+    if (completedForClinic.length <= this.capacity.maxCompletedReservationsPerClinic) {
+      return;
+    }
+    completedForClinic.sort((a, b) => {
+      const timeA = new Date(a.completedAt ?? a.createdAt).getTime();
+      const timeB = new Date(b.completedAt ?? b.createdAt).getTime();
+      return (Number.isNaN(timeA) ? 0 : timeA) - (Number.isNaN(timeB) ? 0 : timeB);
+    });
+    const toRemove =
+      completedForClinic.length - this.capacity.maxCompletedReservationsPerClinic;
+    for (let i = 0; i < toRemove; i += 1) {
+      const res = completedForClinic[i];
+      // deliveryStateByKey continues to preserve retry counters and terminal outcomes.
+      this.reservationsById.delete(res.reservationId);
+      this.reservationsByKey.delete(`${res.clinicId}:${res.retryRequestId}`);
+    }
+  }
 
   acquireDispatchLock(clinicId: string, logId: string): boolean {
     const key = `${clinicId}:${logId}`;
     if (this.mockLogsByKey.has(key) || this.inFlightDispatches.has(key)) {
       return false;
+    }
+    if (this.inFlightDispatches.size >= this.capacity.maxInFlightDispatches) {
+      throw new PortalServiceError(
+        503,
+        'RETRY_CAPACITY_EXCEEDED',
+        'In-memory dispatch concurrency limit reached. Please retry shortly.'
+      );
     }
     this.inFlightDispatches.add(key);
     return true;
@@ -196,6 +327,7 @@ export class InMemoryRetryManager {
     }
     this.mockLogsByClinic.set(log.clinicId, list);
     this.inFlightDispatches.delete(key);
+    this.pruneMockLogsForClinic(log.clinicId);
   }
 
   getMockLog(clinicId: string, logId: string): InMemoryMockLog | undefined {
@@ -323,7 +455,8 @@ export class InMemoryRetryManager {
     }
 
     const deliveryKey = `${res.clinicId}:${res.originalLogId}`;
-    const state: OriginalDeliveryRetryState = this.deliveryStateByKey.get(deliveryKey) ?? {
+    const existingState = this.deliveryStateByKey.get(deliveryKey);
+    const state: OriginalDeliveryRetryState = existingState ?? {
       clinicId: res.clinicId,
       originalLogId: res.originalLogId,
       inFlightReservationId: null,
@@ -368,6 +501,17 @@ export class InMemoryRetryManager {
       };
     }
 
+    if (
+      !existingState &&
+      this.countProtectedDeliveryStatesForClinic(res.clinicId) >=
+        this.capacity.maxProtectedDeliveryStatesPerClinic
+    ) {
+      return {
+        acquired: false,
+        reason: 'CAPACITY_EXCEEDED',
+      };
+    }
+
     this.reservationsById.set(res.reservationId, res);
     this.reservationsByKey.set(reqKey, res.reservationId);
 
@@ -383,6 +527,7 @@ export class InMemoryRetryManager {
       } else if (state.attemptCount >= MAX_RETRY_ATTEMPTS_PER_DELIVERY) {
         state.terminalOutcome = 'exhausted';
       }
+      this.pruneCompletedReservationsForClinic(res.clinicId);
     } else {
       state.inFlightReservationId = null;
       state.terminalOutcome = 'outcome_unknown';
@@ -437,6 +582,7 @@ export class InMemoryRetryManager {
       state.updatedAt = new Date().toISOString();
       this.deliveryStateByKey.set(deliveryKey, state);
     }
+    this.pruneCompletedReservationsForClinic(existing.clinicId);
 
     return true;
   }
@@ -512,11 +658,48 @@ export class InMemoryRetryManager {
       storageType: 'in_memory_temporary',
       isInMemory: true,
     });
+    // Prune oldest completed display attempts if over limit without altering deliveryStateByKey counters.
+    for (let pass = 0; pass < 2 && list.length > this.capacity.maxAttemptsPerClinic; pass += 1) {
+      for (let i = list.length - 1; i >= 0 && list.length > this.capacity.maxAttemptsPerClinic; i -= 1) {
+        if (pass === 0 && list[i].status === 'outcome_unknown') continue;
+        list.splice(i, 1);
+      }
+    }
     this.attemptsByClinic.set(attempt.clinicId, list);
   }
 
   getAttempts(clinicId: string): InMemoryDeliveryAttempt[] {
     return (this.attemptsByClinic.get(clinicId) ?? []).map((a) => ({ ...a }));
+  }
+
+  getCapacityStats(clinicId?: string): {
+    totalReservations: number;
+    unresolvedReservations: number;
+    protectedDeliveryStates: number;
+    inFlightDispatches: number;
+    clinicMockLogs?: number;
+    clinicAttempts?: number;
+    clinicProtectedDeliveryStates?: number;
+  } {
+    let unresolvedReservations = 0;
+    for (const res of this.reservationsById.values()) {
+      if (res.status !== 'completed') {
+        unresolvedReservations += 1;
+      }
+    }
+    return {
+      totalReservations: this.reservationsById.size,
+      unresolvedReservations,
+      protectedDeliveryStates: this.deliveryStateByKey.size,
+      inFlightDispatches: this.inFlightDispatches.size,
+      ...(clinicId
+        ? {
+            clinicMockLogs: (this.mockLogsByClinic.get(clinicId) ?? []).length,
+            clinicAttempts: (this.attemptsByClinic.get(clinicId) ?? []).length,
+            clinicProtectedDeliveryStates: this.countProtectedDeliveryStatesForClinic(clinicId),
+          }
+        : {}),
+    };
   }
 
   clear(): void {
@@ -540,13 +723,24 @@ export async function dispatchAppointmentReminder(
 ): Promise<DispatchReminderResult> {
   const clinicId = assertValidId(req.clinicId, 'INVALID_CLINIC_ID', 'clinic ID');
   const appointmentId = assertValidId(req.appointmentId, 'INVALID_APPOINTMENT_ID', 'appointment ID');
-  const leadTime = req.leadTime ?? '24h';
-  if (!['48h', '24h', 'due_today'].includes(leadTime)) {
+  if (req.leadTime !== undefined && !['48h', '24h', 'due_today'].includes(req.leadTime)) {
     throw new PortalServiceError(400, 'INVALID_LEAD_TIME', 'Invalid reminder lead time.');
   }
-  const channel = req.channel ?? 'email';
-  if (!['email', 'sms', 'push', 'whatsapp'].includes(channel)) {
-    throw new PortalServiceError(400, 'INVALID_CHANNEL', 'Invalid reminder channel.');
+  if (req.channel !== undefined) {
+    if (typeof req.channel !== 'string') {
+      throw new PortalServiceError(400, 'INVALID_CHANNEL', 'Invalid reminder channel.');
+    }
+    const normalizedCh = req.channel.trim().toLowerCase();
+    if (normalizedCh === 'push' || normalizedCh === 'whatsapp') {
+      throw new PortalServiceError(
+        400,
+        'UNSUPPORTED_CHANNEL',
+        `Mock channel "${normalizedCh}" is not supported because patient records do not store push tokens or WhatsApp opt-in handles.`
+      );
+    }
+    if (normalizedCh !== 'email' && normalizedCh !== 'sms') {
+      throw new PortalServiceError(400, 'INVALID_CHANNEL', 'Invalid reminder channel.');
+    }
   }
 
   // 1. Verify caller is active clinic member
@@ -574,6 +768,9 @@ export async function dispatchAppointmentReminder(
     throw new PortalServiceError(404, 'CLINIC_NOT_FOUND', 'Clinic not found.');
   }
   const clinicName = clinicDoc.data.clinicName ?? 'Clinic';
+  const clinicTimezone = resolveClinicTimezone(clinicDoc.data.timezone);
+  const clinicTodayIso = getClinicTodayIso(clinicTimezone, req.now ?? new Date());
+
   if (clinicDoc.data.notifications?.upcomingReminders === false) {
     throw new PortalServiceError(
       400,
@@ -582,13 +779,14 @@ export async function dispatchAppointmentReminder(
     );
   }
   if (
+    req.leadTime !== undefined &&
     Array.isArray(clinicDoc.data.reminderLeadTimes) &&
-    !clinicDoc.data.reminderLeadTimes.includes(leadTime)
+    !clinicDoc.data.reminderLeadTimes.includes(req.leadTime)
   ) {
     throw new PortalServiceError(
       400,
       'LEAD_TIME_NOT_ENABLED',
-      `Reminder lead time "${leadTime}" is not enabled in clinic settings.`
+      `Reminder lead time "${req.leadTime}" is not enabled in clinic settings.`
     );
   }
 
@@ -623,11 +821,12 @@ export async function dispatchAppointmentReminder(
     );
   }
 
-  // 4. Fetch patient document to check consent & status (both recordStatus and status)
+  // 4. Fetch patient document to check consent, status, preferredChannel, and masked destination availability
   const patientDoc = await restClient.getDocument<{
     recordStatus?: string;
     status?: string;
     reminderOptIn?: boolean;
+    preferredChannel?: 'Phone' | 'Portal' | 'SMS Reminder' | string;
     email?: string;
     phone?: string;
   }>(`clinics/${clinicId}/patients/${patientId}`, req.idToken);
@@ -653,13 +852,59 @@ export async function dispatchAppointmentReminder(
     );
   }
 
-  // 5. Construct payload (ensuring NO PII/PHI like diagnoses, symptoms, or clinical notes)
+  // 5. Enforce clinic-timezone lead-time window & strict channel/contact destination validation
+  const appointmentDateIso = typeof apptData.date === 'string' ? apptData.date.trim() : '';
+  const matchedLeadTime = computeReminderLeadTimeForAppointment(appointmentDateIso, clinicTodayIso);
+  if (!matchedLeadTime) {
+    throw new PortalServiceError(
+      400,
+      'OUTSIDE_LEAD_TIME_WINDOW',
+      `Appointment date (${appointmentDateIso || 'missing'}) is outside the clinic reminder windows (due today, 24h, 48h in ${clinicTimezone}).`
+    );
+  }
+  const leadTime = req.leadTime ?? matchedLeadTime;
+  if (
+    Array.isArray(clinicDoc.data.reminderLeadTimes) &&
+    !clinicDoc.data.reminderLeadTimes.includes(leadTime)
+  ) {
+    throw new PortalServiceError(
+      400,
+      'LEAD_TIME_NOT_ENABLED',
+      `Reminder lead time "${leadTime}" is not enabled in clinic settings.`
+    );
+  }
+  if (leadTime !== matchedLeadTime) {
+    throw new PortalServiceError(
+      400,
+      'OUTSIDE_LEAD_TIME_WINDOW',
+      `Requested lead time "${leadTime}" does not match appointment date window "${matchedLeadTime}" in clinic timezone (${clinicTimezone}).`
+    );
+  }
+
+  const channelCheck = validateMockReminderChannelForPatient(
+    {
+      preferredChannel: (patientData.preferredChannel ?? 'Phone') as 'Phone' | 'Portal' | 'SMS Reminder',
+      email: patientData.email ?? '',
+      phone: patientData.phone ?? '',
+    },
+    req.channel
+  );
+  if (!channelCheck.valid || !channelCheck.channel) {
+    throw new PortalServiceError(
+      400,
+      channelCheck.reasonCode ?? 'UNSUPPORTED_CHANNEL',
+      channelCheck.reasonLabel
+    );
+  }
+  const channel = channelCheck.channel;
+
+  // 6. Construct payload (ensuring NO PII/PHI or raw contact values)
   const payload: ReminderPayload = {
     clinicId,
     clinicName,
     patientId,
     appointmentId,
-    appointmentDate: apptData.date ?? new Date().toISOString().slice(0, 10),
+    appointmentDate: appointmentDateIso,
     appointmentTime: apptData.time ?? '09:00',
     appointmentType: apptData.type ?? 'General Follow-Up',
     doctorName: apptData.doctorName,
@@ -667,11 +912,39 @@ export async function dispatchAppointmentReminder(
     destinationMasked: channel === 'email' ? '***@patient.mock' : '***-***-MOCK',
   };
 
-  // 6. Idempotency Check against server-authoritative in-memory mock logs & read-only Firestore logs
+  // 7. Idempotency Check against server-authoritative in-memory mock logs & read-only Firestore logs
   const logId = `${appointmentId}_${leadTime}_${channel}`;
 
   const existingMockLog = retryManager.getMockLog(clinicId, logId);
   if (existingMockLog) {
+    if (existingMockLog.status === 'outcome_unknown') {
+      return {
+        httpStatus: 409,
+        success: false,
+        code: 'DISPATCH_INTERRUPTED',
+        error:
+          'Mock dispatch was previously interrupted and its outcome is unknown. Repeat dispatch is blocked.',
+        message:
+          'Mock dispatch was previously interrupted and its outcome is unknown. Repeat dispatch is blocked.',
+        appointmentId,
+        patientId,
+        leadTime,
+        channel,
+        delivery: {
+          success: false,
+          status: 'outcome_unknown',
+          providerReference: existingMockLog.providerReference,
+          deliveredAt: existingMockLog.deliveredAt,
+          providerMessage: 'Previous mock dispatch was interrupted (outcome_unknown).',
+        },
+        logId,
+        alreadyDispatched: true,
+        isInterrupted: true,
+        storageType: 'in_memory_temporary',
+        isInMemory: true,
+      };
+    }
+
     return {
       success: existingMockLog.success,
       appointmentId,
@@ -695,15 +968,44 @@ export async function dispatchAppointmentReminder(
   const logDocPath = `clinics/${clinicId}/reminderDeliveryLogs/${logId}`;
   const existingLog = await restClient.getDocument(logDocPath, req.idToken);
   if (existingLog) {
+    const existingStatus = String(existingLog.data.status ?? 'simulated');
+    const existingSuccess = Boolean(existingLog.data.success ?? true);
+    if (existingStatus === 'outcome_unknown') {
+      return {
+        httpStatus: 409,
+        success: false,
+        code: 'DISPATCH_INTERRUPTED',
+        error:
+          'Historical delivery log recorded outcome_unknown. Repeat dispatch is blocked.',
+        message:
+          'Historical delivery log recorded outcome_unknown. Repeat dispatch is blocked.',
+        appointmentId,
+        patientId,
+        leadTime,
+        channel,
+        delivery: {
+          success: false,
+          status: 'outcome_unknown',
+          providerReference: String(existingLog.data.providerReference ?? 'existing-log'),
+          deliveredAt: String(existingLog.data.deliveredAt ?? new Date().toISOString()),
+          providerMessage: 'Historical reminder recorded outcome_unknown (dispatch blocked).',
+        },
+        logId,
+        alreadyDispatched: true,
+        isInterrupted: true,
+        storageType: 'firestore_permanent',
+        isInMemory: false,
+      };
+    }
     return {
-      success: Boolean(existingLog.data.success ?? true),
+      success: existingSuccess,
       appointmentId,
       patientId,
       leadTime,
       channel,
       delivery: {
-        success: Boolean(existingLog.data.success ?? true),
-        status: (existingLog.data.status as DeliveryResult['status']) ?? 'simulated',
+        success: existingSuccess,
+        status: existingStatus as DeliveryResult['status'],
         providerReference: String(existingLog.data.providerReference ?? 'existing-log'),
         deliveredAt: String(existingLog.data.deliveredAt ?? new Date().toISOString()),
         providerMessage: 'Reminder was already dispatched previously (idempotent skip).',
@@ -720,6 +1022,33 @@ export async function dispatchAppointmentReminder(
   if (!retryManager.acquireDispatchLock(clinicId, logId)) {
     const racedMockLog = retryManager.getMockLog(clinicId, logId);
     if (racedMockLog) {
+      if (racedMockLog.status === 'outcome_unknown') {
+        return {
+          httpStatus: 409,
+          success: false,
+          code: 'DISPATCH_INTERRUPTED',
+          error:
+            'Mock dispatch was interrupted concurrently and its outcome is unknown. Repeat dispatch is blocked.',
+          message:
+            'Mock dispatch was interrupted concurrently and its outcome is unknown. Repeat dispatch is blocked.',
+          appointmentId,
+          patientId,
+          leadTime,
+          channel,
+          delivery: {
+            success: false,
+            status: 'outcome_unknown',
+            providerReference: racedMockLog.providerReference,
+            deliveredAt: racedMockLog.deliveredAt,
+            providerMessage: 'Mock dispatch was interrupted concurrently (outcome_unknown).',
+          },
+          logId,
+          alreadyDispatched: true,
+          isInterrupted: true,
+          storageType: 'in_memory_temporary',
+          isInMemory: true,
+        };
+      }
       return {
         success: racedMockLog.success,
         appointmentId,
@@ -780,12 +1109,18 @@ export async function dispatchAppointmentReminder(
       createdAt: nowIso,
       dispatchedByUid: req.uid,
       failureReasonCode: 'DISPATCH_INTERRUPTED',
-      failureMessage: err instanceof Error ? err.message : 'Mock dispatch interrupted; outcome unknown.',
+      failureMessage: 'Mock dispatch interrupted; outcome unknown.',
       storageType: 'in_memory_temporary',
       isInMemory: true,
       isHistorical: false,
     });
-    throw err;
+    throw new PortalServiceError(
+      500,
+      'DISPATCH_INTERRUPTED',
+      err instanceof Error && err.message
+        ? 'Mock reminder dispatch was interrupted before completion; delivery outcome is unknown.'
+        : 'Mock reminder dispatch was interrupted before completion; delivery outcome is unknown.'
+    );
   }
 
   const nowIso = new Date().toISOString();
@@ -897,6 +1232,44 @@ function buildRetryEligibilityMetadata(
   };
 }
 
+interface DecodedLogsCursor {
+  createdAt: string;
+  lastId: string;
+}
+
+function encodeLogsCursor(createdAt: string, lastId: string): string {
+  return Buffer.from(JSON.stringify({ createdAt, lastId }), 'utf8').toString('base64url');
+}
+
+function decodeLogsCursor(cursor: string): DecodedLogsCursor {
+  if (typeof cursor !== 'string' || cursor.length < 4 || cursor.length > 512) {
+    throw new PortalServiceError(400, 'INVALID_CURSOR', 'Invalid pagination cursor.');
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      createdAt?: unknown;
+      lastId?: unknown;
+    };
+    if (
+      !parsed ||
+      typeof parsed.createdAt !== 'string' ||
+      parsed.createdAt.length < 8 ||
+      parsed.createdAt.length > 80 ||
+      Number.isNaN(new Date(parsed.createdAt).getTime()) ||
+      typeof parsed.lastId !== 'string' ||
+      !VALID_ID_REGEX.test(parsed.lastId)
+    ) {
+      throw new Error('Malformed cursor fields');
+    }
+    return {
+      createdAt: parsed.createdAt,
+      lastId: parsed.lastId,
+    };
+  } catch {
+    throw new PortalServiceError(400, 'INVALID_CURSOR', 'Invalid pagination cursor.');
+  }
+}
+
 export async function listClinicReminderLogs(
   restClient: FirestoreRestClient,
   options: {
@@ -906,12 +1279,22 @@ export async function listClinicReminderLogs(
     status?: string;
     channel?: string;
     limit?: number;
+    cursor?: string;
   },
   retryManager: InMemoryRetryManager = defaultRetryManager
 ): Promise<{
   logs: Array<Record<string, unknown>>;
   attempts: Array<Record<string, unknown>>;
   reservations: Array<Record<string, unknown>>;
+  historicalLogsAvailable: boolean;
+  historicalLoadError: boolean;
+  historicalLoadErrorCode: string | null;
+  historicalLoadWarning: string | null;
+  pagination: {
+    pageSize: number;
+    hasMore: boolean;
+    nextCursor: string | null;
+  };
   policy: {
     maxRetryAttempts: number;
     mode: 'mock_in_memory';
@@ -932,17 +1315,67 @@ export async function listClinicReminderLogs(
     );
   }
 
-  const limit = Math.min(Math.max(1, options.limit ?? 50), 100);
+  const pageSize = Math.min(
+    Math.max(1, Number.isFinite(options.limit) ? Number(options.limit) : 50),
+    100
+  );
+  const decodedCursor =
+    options.cursor && options.cursor.trim().length > 0
+      ? decodeLogsCursor(options.cursor.trim())
+      : null;
 
-  const logsDocs = await restClient
-    .runQuery({
+  let logsDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+  let historicalLogsAvailable = true;
+  let historicalLoadError = false;
+  let historicalLoadErrorCode: string | null = null;
+  let historicalLoadWarning: string | null = null;
+  let hasMore = false;
+  let nextCursor: string | null = null;
+
+  try {
+    const queryRows = await restClient.runQuery({
       parentPath: `clinics/${clinicId}`,
       collectionId: 'reminderDeliveryLogs',
       filters: [],
-      limit,
+      orderBy: [{ fieldPath: 'createdAt', direction: 'DESCENDING' }],
+      ...(decodedCursor ? { startAfter: [decodedCursor.createdAt] } : {}),
+      limit: pageSize + 1,
       idToken: options.idToken,
-    })
-    .catch(() => [] as Array<{ id: string; data: Record<string, unknown> }>);
+    });
+
+    const filteredRows = decodedCursor
+      ? queryRows.filter((doc) => doc.id !== decodedCursor.lastId)
+      : queryRows;
+
+    if (filteredRows.length > pageSize) {
+      hasMore = true;
+      logsDocs = filteredRows.slice(0, pageSize);
+    } else {
+      hasMore = false;
+      logsDocs = filteredRows;
+    }
+
+    const lastDoc = logsDocs[logsDocs.length - 1];
+    const lastCreatedAt =
+      lastDoc && typeof lastDoc.data?.createdAt === 'string'
+        ? lastDoc.data.createdAt
+        : undefined;
+    if (hasMore && lastDoc && lastCreatedAt && !Number.isNaN(new Date(lastCreatedAt).getTime())) {
+      nextCursor = encodeLogsCursor(lastCreatedAt, lastDoc.id);
+    } else {
+      hasMore = false;
+      nextCursor = null;
+    }
+  } catch {
+    historicalLogsAvailable = false;
+    historicalLoadError = true;
+    historicalLoadErrorCode = 'HISTORICAL_LOGS_UNAVAILABLE';
+    historicalLoadWarning =
+      'Historical Firestore reminder delivery logs could not be loaded right now. Showing temporary in-memory mock records only; historical logs may still exist.';
+    logsDocs = [];
+    hasMore = false;
+    nextCursor = null;
+  }
 
   const sanitizeHistoricalLog = (doc: { id: string; data: Record<string, unknown> }) => {
     const data = doc.data ?? {};
@@ -988,7 +1421,9 @@ export async function listClinicReminderLogs(
   };
 
   const historicalLogs = logsDocs.map(sanitizeHistoricalLog);
-  const inMemoryMockLogs = retryManager.getMockLogs(clinicId).map(sanitizeMockLog);
+  const inMemoryMockLogs = decodedCursor
+    ? []
+    : retryManager.getMockLogs(clinicId).map(sanitizeMockLog);
 
   const seenIds = new Set(inMemoryMockLogs.map((l) => l.id));
   let logs: Array<Record<string, unknown>> = [
@@ -1000,7 +1435,9 @@ export async function listClinicReminderLogs(
     return (Number.isNaN(timeB) ? 0 : timeB) - (Number.isNaN(timeA) ? 0 : timeA);
   });
 
-  let attempts: Array<Record<string, unknown>> = retryManager.getAttempts(clinicId);
+  let attempts: Array<Record<string, unknown>> = decodedCursor
+    ? []
+    : retryManager.getAttempts(clinicId);
 
   if (options.status && options.status !== 'all') {
     const st = options.status.toLowerCase();
@@ -1013,12 +1450,23 @@ export async function listClinicReminderLogs(
     attempts = attempts.filter((a) => String(a.channel).toLowerCase() === ch);
   }
 
-  const reservations: Array<Record<string, unknown>> = retryManager.getReservations(clinicId);
+  const reservations: Array<Record<string, unknown>> = decodedCursor
+    ? []
+    : retryManager.getReservations(clinicId);
 
   return {
     logs,
     attempts,
     reservations,
+    historicalLogsAvailable,
+    historicalLoadError,
+    historicalLoadErrorCode,
+    historicalLoadWarning,
+    pagination: {
+      pageSize,
+      hasMore,
+      nextCursor,
+    },
     policy: {
       maxRetryAttempts: MAX_RETRY_ATTEMPTS_PER_DELIVERY,
       mode: 'mock_in_memory',
@@ -1176,34 +1624,45 @@ export async function retryReminderDelivery(
       if (ageMs > RESERVATION_STALE_TIMEOUT_MS) {
         retryManager.markInterrupted(existingRes.reservationId);
         return {
+          httpStatus: 409,
           success: false,
           status: 'outcome_unknown',
           code: 'RESERVATION_INTERRUPTED',
+          error:
+            'Previous retry attempt timed out or was interrupted. Delivery outcome is uncertain and further retries for this delivery are permanently blocked.',
           message:
             'Previous retry attempt timed out or was interrupted. Delivery outcome is uncertain and further retries for this delivery are permanently blocked.',
           reservationId: existingRes.reservationId,
+          originalLogId,
           retryRequestId,
           isInterrupted: true,
         };
       }
       return {
+        httpStatus: 409,
         success: false,
         status: 'processing',
         code: 'RETRY_IN_PROGRESS',
+        error: 'A retry with this request ID is currently in progress. Please wait for it to complete.',
         message: 'A retry with this request ID is currently in progress. Please wait for it to complete.',
         reservationId: existingRes.reservationId,
+        originalLogId,
         retryRequestId,
       };
     }
 
     // Interrupted or stale
     return {
+      httpStatus: 409,
       success: false,
       status: 'outcome_unknown',
       code: 'RESERVATION_INTERRUPTED',
+      error:
+        'Previous retry attempt was interrupted. Delivery outcome is uncertain and further retries for this delivery are permanently blocked.',
       message:
         'Previous retry attempt was interrupted. Delivery outcome is uncertain and further retries for this delivery are permanently blocked.',
       reservationId: existingRes.reservationId,
+      originalLogId,
       retryRequestId,
       isInterrupted: true,
     };
@@ -1379,6 +1838,13 @@ export async function retryReminderDelivery(
         `Maximum retry policy (${MAX_RETRY_ATTEMPTS_PER_DELIVERY} retry attempts per original delivery) has been reached.`
       );
     }
+    if (acquireResult.reason === 'CAPACITY_EXCEEDED') {
+      throw new PortalServiceError(
+        503,
+        'RETRY_CAPACITY_EXCEEDED',
+        'In-memory retry safety capacity is full while preserving active retry locks and uncertain delivery records.'
+      );
+    }
     return {
       httpStatus: 409,
       success: false,
@@ -1436,12 +1902,16 @@ export async function retryReminderDelivery(
       isInMemory: true,
     });
     return {
+      httpStatus: 409,
       success: false,
       status: 'outcome_unknown',
       code: 'RESERVATION_INTERRUPTED',
+      error:
+        'Retry attempt was interrupted before completion. Delivery outcome is unknown and further retries are permanently blocked.',
       message:
         'Retry attempt was interrupted before completion. Delivery outcome is unknown and further retries are permanently blocked.',
       reservationId,
+      originalLogId,
       retryRequestId,
       attemptId: uncertainAttemptId,
       attemptNumber,

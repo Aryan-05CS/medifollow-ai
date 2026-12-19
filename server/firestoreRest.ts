@@ -17,6 +17,22 @@ export function isFirestoreTimestampValue(val: unknown): val is FirestoreTimesta
   );
 }
 
+export interface FirestoreReferenceValue {
+  __firestoreReferenceValue: string;
+}
+
+export function asFirestoreReference(docName: string): FirestoreReferenceValue {
+  return { __firestoreReferenceValue: docName };
+}
+
+export function isFirestoreReferenceValue(val: unknown): val is FirestoreReferenceValue {
+  return (
+    Boolean(val) &&
+    typeof val === 'object' &&
+    typeof (val as FirestoreReferenceValue).__firestoreReferenceValue === 'string'
+  );
+}
+
 export type FirestoreValue =
   | { nullValue: null }
   | { booleanValue: boolean }
@@ -24,6 +40,7 @@ export type FirestoreValue =
   | { doubleValue: number }
   | { timestampValue: string }
   | { stringValue: string }
+  | { referenceValue: string }
   | { arrayValue: { values?: FirestoreValue[] } }
   | { mapValue: { fields?: Record<string, FirestoreValue> } };
 
@@ -56,10 +73,29 @@ export interface FirestoreRunQueryFilter {
   value: string | boolean | number;
 }
 
+export type FirestoreOrderDirection = 'ASCENDING' | 'DESCENDING';
+
+export interface FirestoreRunQueryOrderBy {
+  fieldPath: string;
+  direction?: FirestoreOrderDirection;
+}
+
+export interface FirestoreRunQueryCursor {
+  values: Array<
+    string | number | boolean | null | FirestoreTimestampValue | FirestoreReferenceValue
+  >;
+  before?: boolean;
+}
+
 export interface FirestoreRunQueryOptions {
   parentPath: string;
   collectionId: string;
   filters: FirestoreRunQueryFilter[];
+  orderBy?: FirestoreRunQueryOrderBy[];
+  startAt?: FirestoreRunQueryCursor;
+  startAfter?: Array<
+    string | number | boolean | null | FirestoreTimestampValue | FirestoreReferenceValue
+  >;
   limit?: number;
   idToken?: string;
 }
@@ -112,6 +148,27 @@ export interface FirestoreRestConfig {
 }
 
 const VALID_DOC_PATH = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
+const VALID_COLLECTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const VALID_FIELD_PATH = /^(?:__name__|[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)$/;
+
+function assertValidCollectionId(collectionId: string): string {
+  if (typeof collectionId !== 'string' || !VALID_COLLECTION_ID.test(collectionId)) {
+    throw new FirestoreRestError(400, 'INVALID_ARGUMENT', 'Invalid Firestore collection ID.');
+  }
+  return collectionId;
+}
+
+function assertValidFieldPath(fieldPath: string): string {
+  if (
+    typeof fieldPath !== 'string' ||
+    fieldPath.length < 1 ||
+    fieldPath.length > 100 ||
+    !VALID_FIELD_PATH.test(fieldPath)
+  ) {
+    throw new FirestoreRestError(400, 'INVALID_ARGUMENT', 'Invalid Firestore query field path.');
+  }
+  return fieldPath;
+}
 
 function normalizeDocPath(docPath: string): string {
   const cleaned = docPath.replace(/^\/+|\/+$/g, '');
@@ -127,6 +184,9 @@ export function encodeFirestoreValue(value: unknown): FirestoreValue {
   }
   if (isFirestoreTimestampValue(value)) {
     return { timestampValue: value.__firestoreTimestampIso };
+  }
+  if (isFirestoreReferenceValue(value)) {
+    return { referenceValue: value.__firestoreReferenceValue };
   }
   if (value instanceof Date) {
     return { timestampValue: value.toISOString() };
@@ -418,19 +478,26 @@ export class HttpFirestoreRestClient implements FirestoreRestClient {
     options: FirestoreRunQueryOptions
   ): Promise<Array<DecodedFirestoreDocument<T>>> {
     const cleanParent = normalizeDocPath(options.parentPath);
+    const collectionId = assertValidCollectionId(options.collectionId);
     const url = `${this.documentsBaseUrl}/${cleanParent}:runQuery`;
 
-    const fieldFilters = options.filters.map((filter) => ({
-      fieldFilter: {
-        field: { fieldPath: filter.fieldPath },
-        op: filter.op,
-        value: encodeFirestoreValue(filter.value),
-      },
-    }));
+    const fieldFilters = (options.filters ?? []).map((filter) => {
+      const fieldPath = assertValidFieldPath(filter.fieldPath);
+      if (filter.op !== 'EQUAL') {
+        throw new FirestoreRestError(400, 'INVALID_ARGUMENT', 'Unsupported Firestore filter operator.');
+      }
+      return {
+        fieldFilter: {
+          field: { fieldPath },
+          op: filter.op,
+          value: encodeFirestoreValue(filter.value),
+        },
+      };
+    });
 
     const structuredQuery: Record<string, unknown> = {
-      from: [{ collectionId: options.collectionId }],
-      limit: Math.min(Math.max(1, options.limit ?? 100), 200),
+      from: [{ collectionId }],
+      limit: Math.min(Math.max(1, options.limit ?? 100), 201),
     };
 
     if (fieldFilters.length === 1) {
@@ -441,6 +508,51 @@ export class HttpFirestoreRestClient implements FirestoreRestClient {
           op: 'AND',
           filters: fieldFilters,
         },
+      };
+    }
+
+    if (options.orderBy !== undefined) {
+      if (!Array.isArray(options.orderBy) || options.orderBy.length > 4) {
+        throw new FirestoreRestError(400, 'INVALID_ARGUMENT', 'Invalid Firestore query ordering.');
+      }
+      if (options.orderBy.length > 0) {
+        structuredQuery.orderBy = options.orderBy.map((clause) => {
+          const fieldPath = assertValidFieldPath(clause.fieldPath);
+          const direction = clause.direction ?? 'ASCENDING';
+          if (direction !== 'ASCENDING' && direction !== 'DESCENDING') {
+            throw new FirestoreRestError(400, 'INVALID_ARGUMENT', 'Invalid Firestore sort direction.');
+          }
+          return {
+            field: { fieldPath },
+            direction,
+          };
+        });
+      }
+    }
+
+    if (options.startAt !== undefined && options.startAfter !== undefined) {
+      throw new FirestoreRestError(
+        400,
+        'INVALID_ARGUMENT',
+        'Cannot specify both startAt and startAfter in Firestore query.'
+      );
+    }
+
+    if (options.startAt !== undefined) {
+      if (!Array.isArray(options.startAt.values) || options.startAt.values.length === 0 || options.startAt.values.length > 4) {
+        throw new FirestoreRestError(400, 'INVALID_ARGUMENT', 'Invalid Firestore query cursor.');
+      }
+      structuredQuery.startAt = {
+        values: options.startAt.values.map((val) => encodeFirestoreValue(val)),
+        before: Boolean(options.startAt.before),
+      };
+    } else if (options.startAfter !== undefined) {
+      if (!Array.isArray(options.startAfter) || options.startAfter.length === 0 || options.startAfter.length > 4) {
+        throw new FirestoreRestError(400, 'INVALID_ARGUMENT', 'Invalid Firestore startAfter cursor.');
+      }
+      structuredQuery.startAt = {
+        values: options.startAfter.map((val) => encodeFirestoreValue(val)),
+        before: false,
       };
     }
 

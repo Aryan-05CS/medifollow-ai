@@ -18,6 +18,7 @@ import {
   computeReminderLeadTimeForAppointment,
   isAppointmentStatusEligibleForReminder,
 } from '../src/utils/reminderEligibility.ts';
+import { addDaysToIsoDate, getClinicTodayIso } from '../src/utils/reminderPreferences.ts';
 
 interface CapturedFetchCall {
   url: string;
@@ -265,13 +266,14 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
         };
       }
       if (call.url.includes('/appointments/apt-ok')) {
+        const tomorrowKolkata = addDaysToIsoDate(getClinicTodayIso('Asia/Kolkata'), 1);
         return {
           status: 200,
           body: {
             name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/appointments/apt-ok',
             fields: {
               patientId: { stringValue: 'patient-ok' },
-              date: { stringValue: '2026-12-25' },
+              date: { stringValue: tomorrowKolkata },
               time: { stringValue: '10:00' },
               type: { stringValue: 'Follow-up' },
               status: { stringValue: 'Scheduled' },
@@ -286,6 +288,8 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
             name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/patients/patient-ok',
             fields: {
               status: { stringValue: 'active' },
+              preferredChannel: { stringValue: 'Portal' },
+              email: { stringValue: 'patient.ok@example.org' },
               reminderOptIn: { booleanValue: true },
             },
           },
@@ -353,6 +357,9 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
     const optedInActivePatient = {
       recordStatus: 'active' as const,
       status: 'Upcoming' as const,
+      preferredChannel: 'Portal' as const,
+      email: 'optedin@example.org',
+      phone: '555-0199',
       reminderOptIn: true,
     };
 
@@ -367,8 +374,9 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
     assert.equal(window24h.inLeadTimeWindow, true);
     assert.equal(window24h.matchedLeadTime, '24h');
     assert.equal(window24h.recommendedLeadTime, '24h');
+    assert.equal(window24h.resolvedChannel, 'email');
 
-    // Appointment 2 days away, but 48h is not enabled -> eligible for fallback mock dispatch but not in active window
+    // Appointment 2 days away, but 48h is not enabled -> rejected without silent fallback
     const outsideEnabledWindow = computeAppointmentReminderEligibility({
       appointment: { date: '2026-12-21', status: 'Scheduled' },
       patient: optedInActivePatient,
@@ -376,10 +384,11 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
       reminderLeadTimes: ['24h'],
       todayIso: '2026-12-19',
     });
-    assert.equal(outsideEnabledWindow.eligible, true);
+    assert.equal(outsideEnabledWindow.eligible, false);
     assert.equal(outsideEnabledWindow.inLeadTimeWindow, false);
     assert.equal(outsideEnabledWindow.matchedLeadTime, '48h');
-    assert.equal(outsideEnabledWindow.recommendedLeadTime, '24h');
+    assert.equal(outsideEnabledWindow.recommendedLeadTime, null);
+    assert.equal(outsideEnabledWindow.reasonCode, 'LEAD_TIME_NOT_ENABLED');
 
     const noConsent = computeAppointmentReminderEligibility({
       appointment: { date: '2026-12-20', status: 'Scheduled' },
@@ -607,13 +616,14 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
         };
       }
       if (call.url.includes('/appointments/apt-conc')) {
+        const tomorrowKolkata = addDaysToIsoDate(getClinicTodayIso('Asia/Kolkata'), 1);
         return {
           status: 200,
           body: {
             name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/appointments/apt-conc',
             fields: {
               patientId: { stringValue: 'pat-conc' },
-              date: { stringValue: '2026-12-25' },
+              date: { stringValue: tomorrowKolkata },
               time: { stringValue: '10:00' },
               status: { stringValue: 'Scheduled' },
             },
@@ -625,7 +635,12 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
           status: 200,
           body: {
             name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/patients/pat-conc',
-            fields: { status: { stringValue: 'Upcoming' }, reminderOptIn: { booleanValue: true } },
+            fields: {
+              status: { stringValue: 'Upcoming' },
+              preferredChannel: { stringValue: 'Portal' },
+              email: { stringValue: 'conc@example.org' },
+              reminderOptIn: { booleanValue: true },
+            },
           },
         };
       }
@@ -712,8 +727,10 @@ describe('MediFollow AI Phase 7D.3.1: Reminder Delivery Adapter and Dispatcher',
           channel: 'email',
         }),
       });
-      assert.equal(repeatRes.status, 200);
+      assert.equal(repeatRes.status, 409);
       const repeatJson: any = await repeatRes.json();
+      assert.equal(repeatJson.success, false);
+      assert.equal(repeatJson.code, 'DISPATCH_INTERRUPTED');
       assert.equal(repeatJson.alreadyDispatched, true);
       assert.equal(repeatJson.delivery.status, 'outcome_unknown');
       assert.equal(throwCount, 1);

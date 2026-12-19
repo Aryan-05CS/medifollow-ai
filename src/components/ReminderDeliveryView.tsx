@@ -127,6 +127,10 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
   const [attempts, setAttempts] = useState<DeliveryLogItem[]>([]);
   const [reservations, setReservations] = useState<ReservationItem[]>([]);
   const [maxRetryPolicy, setMaxRetryPolicy] = useState<number>(2);
+  const [historicalLoadWarning, setHistoricalLoadWarning] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMoreHistorical, setHasMoreHistorical] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState('All');
@@ -144,6 +148,7 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
     if (!clinicId) return;
     setLoading(true);
     setError(null);
+    setHistoricalLoadWarning(null);
     try {
       const user = auth.currentUser;
       if (!user) {
@@ -179,6 +184,19 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
       setLogs(data.logs ?? []);
       setAttempts(data.attempts ?? []);
       setReservations(data.reservations ?? []);
+      setHasMoreHistorical(Boolean(data.pagination?.hasMore && data.pagination?.nextCursor));
+      setNextCursor(typeof data.pagination?.nextCursor === 'string' ? data.pagination.nextCursor : null);
+      if (data.historicalLoadError) {
+        setHistoricalLoadWarning(
+          typeof data.historicalLoadWarning === 'string' && data.historicalLoadWarning.trim()
+            ? data.historicalLoadWarning
+            : formatReminderApiError({
+                code: data.historicalLoadErrorCode ?? 'HISTORICAL_LOGS_UNAVAILABLE',
+              })
+        );
+      } else {
+        setHistoricalLoadWarning(null);
+      }
       if (typeof data.policy?.maxRetryAttempts === 'number') {
         setMaxRetryPolicy(data.policy.maxRetryAttempts);
       }
@@ -190,6 +208,60 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
       setLoading(false);
     }
   }, [clinicId]);
+
+  const handleLoadMoreHistorical = async () => {
+    if (!clinicId || !nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const user = auth.currentUser;
+      if (!user) return;
+      const idToken = await user.getIdToken();
+      const res = await fetch(
+        `/api/reminders/logs?clinicId=${encodeURIComponent(clinicId)}&cursor=${encodeURIComponent(nextCursor)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+        }
+      );
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        setHistoricalLoadWarning(
+          formatReminderApiError({
+            status: res.status,
+            code: errJson.code,
+            error: errJson.error,
+            message: errJson.message,
+            fallback: 'Unable to load older historical reminder logs.',
+          })
+        );
+        return;
+      }
+      const data = await res.json();
+      if (data.historicalLoadError) {
+        setHistoricalLoadWarning(
+          typeof data.historicalLoadWarning === 'string' && data.historicalLoadWarning.trim()
+            ? data.historicalLoadWarning
+            : formatReminderApiError({ code: 'HISTORICAL_LOGS_UNAVAILABLE' })
+        );
+        return;
+      }
+      const incomingLogs: DeliveryLogItem[] = Array.isArray(data.logs) ? data.logs : [];
+      setLogs((prev) => {
+        const existingIds = new Set(prev.map((item) => item.id));
+        const uniqueIncoming = incomingLogs.filter((item) => !existingIds.has(item.id));
+        return [...prev, ...uniqueIncoming];
+      });
+      setHasMoreHistorical(Boolean(data.pagination?.hasMore && data.pagination?.nextCursor));
+      setNextCursor(typeof data.pagination?.nextCursor === 'string' ? data.pagination.nextCursor : null);
+    } catch (err) {
+      setHistoricalLoadWarning(
+        formatReminderCaughtError(err, 'Unable to load older historical reminder logs.')
+      );
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     fetchLogs();
@@ -481,7 +553,7 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
             Mock-Only Delivery (No External Message Sent) & Server-Authoritative In-Memory Trust Boundary
           </p>
           <p className="text-amber-800 leading-relaxed">
-            This environment uses <span className="font-semibold">MockReminderAdapter</span> only (no real email, SMS, WhatsApp, or push providers are connected). Direct client writes to Firestore delivery logs, retry attempts, and reservations are denied by security rules; existing historical logs remain read-only in Firestore, while new mock dispatches, retry reservations, and retry attempts are stored in server-authoritative memory and are lost on server restart or across multiple instances.
+            This environment uses <span className="font-semibold">MockReminderAdapter</span> only (no real email, SMS, WhatsApp, or push providers are connected). Direct client writes to Firestore delivery logs, retry attempts, and reservations are denied by security rules; existing historical logs remain read-only in Firestore, while new mock dispatches, retry reservations, and retry attempts are held in bounded single-process server memory and are lost on server restart or across multiple instances.
           </p>
           <p className="text-amber-900 font-medium flex items-center gap-1.5">
             <Info className="w-3.5 h-3.5 text-amber-700 shrink-0" />
@@ -489,6 +561,31 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Non-Fatal Historical Log Load Warning */}
+      {historicalLoadWarning && (
+        <div
+          role="alert"
+          className="bg-rose-50 border border-rose-200 rounded-xl p-4 text-xs text-rose-900 flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-semibold text-rose-950">
+                Historical Firestore Delivery Logs Unavailable
+              </p>
+              <p className="text-rose-800 leading-relaxed">{historicalLoadWarning}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={fetchLogs}
+            className="shrink-0 px-3 py-1.5 bg-white border border-rose-300 text-rose-800 rounded-lg font-medium hover:bg-rose-100 transition"
+          >
+            Retry Load
+          </button>
+        </div>
+      )}
 
       {/* Summary Metrics Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -653,10 +750,21 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
             <p className="font-semibold">{error}</p>
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="p-12 text-center text-slate-500">
-            <p className="text-base font-medium">No reminder delivery logs found.</p>
-            <p className="text-sm text-slate-400 mt-1">Mock dispatches and historical logs will appear here.</p>
-          </div>
+          historicalLoadWarning ? (
+            <div className="p-12 text-center text-amber-800">
+              <p className="text-base font-medium">
+                Historical Firestore delivery logs could not be loaded.
+              </p>
+              <p className="text-sm text-amber-700 mt-1">
+                No temporary in-memory mock records match the current filters, and historical records may still exist in Firestore.
+              </p>
+            </div>
+          ) : (
+            <div className="p-12 text-center text-slate-500">
+              <p className="text-base font-medium">No reminder delivery logs found.</p>
+              <p className="text-sm text-slate-400 mt-1">Mock dispatches and historical logs will appear here.</p>
+            </div>
+          )
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -777,6 +885,20 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
                 })}
               </tbody>
             </table>
+            {hasMoreHistorical && nextCursor && (
+              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between text-xs text-slate-600">
+                <span>Showing latest historical records ordered newest-first.</span>
+                <button
+                  type="button"
+                  onClick={handleLoadMoreHistorical}
+                  disabled={loadingMore}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCcw className={`w-3.5 h-3.5 ${loadingMore ? 'animate-spin' : ''}`} />
+                  {loadingMore ? 'Loading older logs...' : 'Load Older Historical Logs'}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

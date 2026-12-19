@@ -76,6 +76,7 @@ import {
   formatReminderApiError,
   formatReminderCaughtError,
 } from './utils/reminderErrors';
+import { validateMockReminderChannelForPatient } from './utils/reminderEligibility';
 import {
   allocateUniquePatientId,
   canArchiveOrRestorePatient,
@@ -1449,14 +1450,25 @@ export default function App() {
 
   const handleDispatchMockReminder = async (
     appointment: Appointment,
-    leadTime: ReminderLeadTime
+    leadTime: ReminderLeadTime,
+    explicitChannel?: 'email' | 'sms'
   ) => {
     if (!firebaseUser || !activeClinicId) return;
     if (dispatchingReminderApptId) return;
 
     const patient = patients.find((p) => p.id === appointment.patientId);
-    const channel: 'email' | 'sms' =
-      patient?.preferredChannel === 'SMS Reminder' ? 'sms' : 'email';
+    const channelCheck = validateMockReminderChannelForPatient(patient, explicitChannel);
+    if (!channelCheck.valid || !channelCheck.channel) {
+      showFeedback(
+        'error',
+        formatReminderApiError({
+          code: channelCheck.reasonCode ?? 'UNSUPPORTED_CHANNEL',
+          message: channelCheck.reasonLabel,
+        })
+      );
+      return;
+    }
+    const channel = channelCheck.channel;
 
     setDispatchingReminderApptId(appointment.id);
     try {

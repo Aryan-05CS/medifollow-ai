@@ -47,6 +47,24 @@ const SAFE_REMINDER_ERROR_MESSAGES: Record<string, string> = {
     'Upcoming appointment reminders are disabled in clinic notification settings.',
   LEAD_TIME_NOT_ENABLED:
     'The selected reminder lead time is not enabled in clinic notification settings.',
+  OUTSIDE_LEAD_TIME_WINDOW:
+    'This appointment date does not match the active clinic reminder lead-time window (due today, 24h, or 48h in the clinic timezone).',
+  UNSUPPORTED_CHANNEL:
+    'The requested reminder channel is not supported in this prototype (only email and SMS mock channels are supported).',
+  INVALID_CHANNEL:
+    'The requested reminder channel is invalid.',
+  INVALID_LEAD_TIME:
+    'The requested reminder lead-time window is invalid.',
+  CHANNEL_MISMATCH:
+    'The selected mock reminder channel conflicts with the patient’s preferred communication channel.',
+  MISSING_CONTACT_DESTINATION:
+    'The patient record does not have a valid contact destination on file for the selected mock channel.',
+  RETRY_CAPACITY_EXCEEDED:
+    'In-memory retry protection capacity is full while preserving active locks and uncertain deliveries. Resolve pending reservations or retry after server maintenance.',
+  HISTORICAL_LOGS_UNAVAILABLE:
+    'Historical Firestore reminder delivery logs could not be loaded. Temporary in-memory records are still displayed.',
+  INVALID_CURSOR:
+    'Invalid pagination cursor provided when loading reminder history.',
   RATE_LIMIT_EXCEEDED:
     'Too many reminder requests in a short window. Please wait a moment and try again.',
   PAYLOAD_TOO_LARGE:

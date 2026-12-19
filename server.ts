@@ -1074,7 +1074,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
         },
         retryManager
       );
-      return res.json(result);
+      const { httpStatus, ...payload } = result ?? {};
+      return res.status(typeof httpStatus === 'number' ? httpStatus : 200).json(payload);
     } catch (err) {
       return handlePortalRouteError(res, err);
     }
@@ -1111,6 +1112,7 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
       const channel = typeof req.query.channel === 'string' ? req.query.channel : undefined;
       const limit = req.query.limit ? Number(req.query.limit) : undefined;
+      const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
 
       const result = await listClinicReminderLogs(
         restClient,
@@ -1121,6 +1123,7 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
           status,
           channel,
           limit,
+          cursor,
         },
         retryManager
       );

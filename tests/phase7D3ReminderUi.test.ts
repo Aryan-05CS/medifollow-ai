@@ -16,6 +16,7 @@ import {
   InMemoryRetryManager,
   MAX_RETRY_ATTEMPTS_PER_DELIVERY,
 } from '../server/reminderDispatcher.ts';
+import { addDaysToIsoDate, getClinicTodayIso } from '../src/utils/reminderPreferences.ts';
 import { FollowUpSchedulerView } from '../src/components/FollowUpSchedulerView.tsx';
 import { ReminderDeliveryView } from '../src/components/ReminderDeliveryView.tsx';
 import type { Appointment, Patient } from '../src/types.ts';
@@ -570,7 +571,7 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           }),
         });
 
-        assert.equal(res.status, 200);
+        assert.equal(res.status, 409);
         const json: any = await res.json();
         assert.equal(json.success, false);
         assert.equal(json.status, 'processing');
@@ -644,7 +645,7 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           }),
         });
 
-        assert.equal(res.status, 200);
+        assert.equal(res.status, 409);
         const json: any = await res.json();
         assert.equal(json.success, false);
         assert.equal(json.status, 'outcome_unknown');
@@ -818,7 +819,7 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           }),
         });
 
-        assert.equal(res.status, 200);
+        assert.equal(res.status, 409);
         const json: any = await res.json();
         assert.equal(json.success, false);
         assert.equal(json.status, 'outcome_unknown');
@@ -1118,7 +1119,7 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           retryRequestId: 'req-adapter-throws',
         }),
       });
-      assert.equal(firstRes.status, 200);
+      assert.equal(firstRes.status, 409);
       const firstJson: any = await firstRes.json();
       assert.equal(firstJson.success, false);
       assert.equal(firstJson.status, 'outcome_unknown');
@@ -1138,7 +1139,7 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           retryRequestId: 'req-adapter-throws',
         }),
       });
-      assert.equal(secondRes.status, 200);
+      assert.equal(secondRes.status, 409);
       const secondJson: any = await secondRes.json();
       assert.equal(secondJson.success, false);
       assert.equal(secondJson.status, 'outcome_unknown');
@@ -1596,7 +1597,7 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           retryRequestId: 'req-unknown-1',
         }),
       });
-      assert.equal(r1.status, 200);
+      assert.equal(r1.status, 409);
       const j1: any = await r1.json();
       assert.equal(j1.status, 'outcome_unknown');
 
@@ -1928,13 +1929,14 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
         };
       }
       if (call.url.includes('/appointments/apt-mock-1')) {
+        const tomorrowKolkata = addDaysToIsoDate(getClinicTodayIso('Asia/Kolkata'), 1);
         return {
           status: 200,
           body: {
             name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/appointments/apt-mock-1',
             fields: {
               patientId: { stringValue: 'pat-1' },
-              date: { stringValue: '2026-12-30' },
+              date: { stringValue: tomorrowKolkata },
               time: { stringValue: '11:00' },
               status: { stringValue: 'Scheduled' },
             },
@@ -1946,7 +1948,12 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           status: 200,
           body: {
             name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/patients/pat-1',
-            fields: { status: { stringValue: 'active' }, reminderOptIn: { booleanValue: true } },
+            fields: {
+              status: { stringValue: 'active' },
+              preferredChannel: { stringValue: 'Portal' },
+              email: { stringValue: 'pat1@example.org' },
+              reminderOptIn: { booleanValue: true },
+            },
           },
         };
       }

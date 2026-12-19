@@ -13,7 +13,7 @@ export interface ReminderPayload {
   destinationMasked?: string; // e.g. '***@example.com' or '***-***-1234'
 }
 
-export type DeliveryStatus = 'delivered' | 'failed' | 'simulated';
+export type DeliveryStatus = 'delivered' | 'failed' | 'simulated' | 'outcome_unknown';
 
 export interface DeliveryResult {
   success: boolean;
