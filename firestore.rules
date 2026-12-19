@@ -1410,7 +1410,8 @@ service cloud.firestore {
       // while direct client create, update, and delete are strictly denied to prevent
       // forging delivery outcomes via direct Firestore REST/SDK writes.
       match /reminderDeliveryLogs/{logId} {
-        allow get, list: if isValidId(clinicId) && isValidId(logId) && isClinicMember(clinicId);
+        allow get: if isValidId(clinicId) && isValidId(logId) && isClinicMember(clinicId);
+        allow list: if isValidId(clinicId) && isClinicMember(clinicId);
         allow create, update, delete: if false;
       }
 

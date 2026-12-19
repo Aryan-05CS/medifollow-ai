@@ -1167,8 +1167,8 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
     // Rule 3: reminderDeliveryLogs preserves clinic-member get/list and denies client create, update, and delete
     assert.match(
       rulesContent,
-      /match \/reminderDeliveryLogs\/\{logId\}[\s\S]*allow get, list: if isValidId\(clinicId\) && isValidId\(logId\) && isClinicMember\(clinicId\);[\s\S]*allow create, update, delete: if false;/,
-      'reminderDeliveryLogs must allow clinic-member reads and deny client create, update, and delete in firestore.rules'
+      /match \/reminderDeliveryLogs\/\{logId\}[\s\S]*allow get: if isValidId\(clinicId\) && isValidId\(logId\) && isClinicMember\(clinicId\);[\s\S]*allow list: if isValidId\(clinicId\) && isClinicMember\(clinicId\);[\s\S]*allow create, update, delete: if false;/,
+      'reminderDeliveryLogs must allow clinic-member get/list (without logId check on list) and deny client create, update, and delete in firestore.rules'
     );
   });
 
