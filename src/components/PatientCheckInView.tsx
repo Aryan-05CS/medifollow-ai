@@ -40,7 +40,7 @@ export const PatientCheckInView: React.FC<PatientCheckInViewProps> = ({
   const [contactRequested, setContactRequested] = useState(false);
   const [preferredContactMethod, setPreferredContactMethod] =
     useState<CheckInSubmission['preferredContactMethod']>('Phone Call');
-  const [lastScheduledVisit, setLastScheduledVisit] = useState('2026-11-15');
+  const [lastScheduledVisit, setLastScheduledVisit] = useState('');
   const [customAnswers, setCustomAnswers] = useState<Record<string, string>>({});
   const [submittedNotice, setSubmittedNotice] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -57,7 +57,7 @@ export const PatientCheckInView: React.FC<PatientCheckInViewProps> = ({
     e.preventDefault();
     setErrorMsg('');
     if (!patientId || !patients.some((p) => p.id === patientId)) {
-      setErrorMsg('Please select a sample patient to preview and record a check-in.');
+      setErrorMsg('Please select a patient to preview and record a check-in.');
       return;
     }
 
@@ -129,7 +129,7 @@ export const PatientCheckInView: React.FC<PatientCheckInViewProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Preview As Sample Patient
+                Preview As Patient
               </label>
               <select
                 value={patientId}
@@ -141,7 +141,7 @@ export const PatientCheckInView: React.FC<PatientCheckInViewProps> = ({
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
               >
                 {patients.length === 0 ? (
-                  <option value="">No sample patients available</option>
+                  <option value="">No patients available</option>
                 ) : (
                   patients.map((p) => (
                     <option key={p.id} value={p.id}>

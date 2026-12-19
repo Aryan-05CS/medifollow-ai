@@ -392,8 +392,8 @@ describe('Phase 6B.3: Patient Management UI & Cursor Pagination', () => {
         onEditPatient: () => {},
       })
     );
-    assert.match(emptyHtml, /No sample patients are currently saved in this clinic\./);
-    assert.match(emptyHtml, /Add First Sample Patient/);
+    assert.match(emptyHtml, /No patients are currently saved in this clinic\./);
+    assert.match(emptyHtml, /Add First Patient/);
 
     // Filter empty state when more Firestore pages remain unloaded must offer Load More Patients
     const archivedOnly = [

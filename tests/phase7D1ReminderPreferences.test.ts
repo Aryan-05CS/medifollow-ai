@@ -11,7 +11,7 @@ import { FollowUpTrackingView } from '../src/components/FollowUpTrackingView.tsx
 import { PatientProfileView } from '../src/components/PatientProfileView.tsx';
 import { ReportsView } from '../src/components/ReportsView.tsx';
 import { SettingsView } from '../src/components/SettingsView.tsx';
-import { initialSettings } from '../src/data/mockData.ts';
+import { createEmptyClinicSettings } from '../src/utils/clinicDefaults.ts';
 import type { ClinicSettings, Patient, StaffDoctor } from '../src/types.ts';
 import { buildCreatePatientPayload } from '../src/utils/patientHelpers.ts';
 import {
@@ -33,6 +33,16 @@ import {
   validateClinicReminderSettingsInput,
   validateReminderLeadTimes,
 } from '../src/utils/reminderPreferences.ts';
+
+const initialSettings: ClinicSettings = createEmptyClinicSettings({
+  clinicName: 'Test Clinic',
+  clinicLocation: 'Test Location',
+  clinicPhone: '(555) 010-0000',
+  doctorName: 'Dr. Test Physician',
+  doctorRole: 'Clinic Owner',
+  doctorSpecialty: 'Endocrinology',
+  doctorEmail: 'owner@example.test',
+});
 
 const ROOT = process.cwd();
 const appTsx = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');

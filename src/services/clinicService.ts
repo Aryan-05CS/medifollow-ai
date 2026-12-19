@@ -31,13 +31,7 @@ import {
   DEFAULT_PATIENT_PAGE_SIZE,
   type PatientPageResult,
 } from '../utils/patientPagination';
-import {
-  initialActivity,
-  initialAppointments,
-  initialCheckIns,
-  initialPatients,
-  initialSettings,
-} from '../data/mockData';
+import { createEmptyClinicSettings } from '../utils/clinicDefaults';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
   clampStr,
@@ -145,29 +139,34 @@ export async function createClinicWorkspace(params: {
   user: User;
   clinicId: string;
   clinicName: string;
+  clinicLocation?: string;
+  clinicPhone?: string;
   role: 'clinician' | 'staff';
   specialty: string;
-  seedSampleData: boolean;
 }): Promise<{ profile: UserClinicProfile; settings: ClinicSettings; ownerUid: string }> {
-  const { user, clinicId, clinicName, role, specialty, seedSampleData } = params;
+  const { user, clinicId, clinicName, clinicLocation, clinicPhone, role, specialty } = params;
   const cleanClinicId = sanitizeId(clinicId);
   const displayName = clampStr(
     user.displayName || user.email?.split('@')[0] || 'Clinic Clinician',
     120
   );
-  const userEmail = clampStr((user.email || 'clinician@example.org').toLowerCase(), 160);
+  const userEmail = clampStr((user.email || '').toLowerCase(), 160);
+  const cleanSpecialty = clampStr(specialty || 'Diabetes Care Coordination', 160);
+
+  const baseSettings = createEmptyClinicSettings({
+    clinicName: clampStr(clinicName, 120),
+    clinicLocation: clampStr(clinicLocation ?? '', 160),
+    clinicPhone: clampStr(clinicPhone ?? '', 40),
+    doctorName: displayName,
+    doctorRole: role === 'clinician' ? 'Primary Clinician' : 'Clinic Owner',
+    doctorSpecialty: cleanSpecialty,
+    doctorEmail: userEmail,
+  });
 
   const settingsPayload: ClinicSettings = {
-    ...initialSettings,
-    clinicName: clampStr(clinicName, 120),
-    timezone: resolveClinicTimezone(initialSettings.timezone),
-    reminderLeadTimes: resolveReminderLeadTimes(initialSettings.reminderLeadTimes),
-    primaryDoctor: {
-      ...initialSettings.primaryDoctor,
-      name: role === 'clinician' ? displayName : initialSettings.primaryDoctor.name,
-      email: role === 'clinician' ? userEmail : initialSettings.primaryDoctor.email,
-      specialty: clampStr(specialty || initialSettings.primaryDoctor.specialty, 160),
-    },
+    ...baseSettings,
+    timezone: resolveClinicTimezone(baseSettings.timezone),
+    reminderLeadTimes: resolveReminderLeadTimes(baseSettings.reminderLeadTimes),
   };
 
   // Batch 1: Atomically create Clinic, active Membership Gate, and User Profile
@@ -221,11 +220,6 @@ export async function createClinicWorkspace(params: {
     handleFirestoreError(error, OperationType.WRITE, `clinics/${cleanClinicId}`);
   }
 
-  // Batch 2: Optionally seed fictional sample records once membership is committed
-  if (seedSampleData) {
-    await seedClinicSampleRecords(cleanClinicId, user.uid);
-  }
-
   return {
     ownerUid: user.uid,
     profile: {
@@ -238,88 +232,6 @@ export async function createClinicWorkspace(params: {
     },
     settings: settingsPayload,
   };
-}
-
-export async function seedClinicSampleRecords(
-  clinicId: string,
-  uid: string
-): Promise<void> {
-  const seedBatch = writeBatch(db);
-
-  initialPatients.forEach((p) => {
-    const pRef = doc(db, 'clinics', clinicId, 'patients', p.id);
-    seedBatch.set(pRef, {
-      ...p,
-      clinicId,
-      clinicNotes: p.clinicNotes.slice(0, 25),
-      recordStatus: 'active',
-      createdByUid: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  });
-
-  initialAppointments.forEach((a) => {
-    const aRef = doc(db, 'clinics', clinicId, 'appointments', a.id);
-    seedBatch.set(aRef, {
-      ...a,
-      clinicId,
-      createdByUid: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  });
-
-  initialCheckIns.forEach((c) => {
-    const cRef = doc(db, 'clinics', clinicId, 'checkIns', c.id);
-    seedBatch.set(cRef, {
-      ...c,
-      clinicId,
-      createdByUid: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  });
-
-  initialActivity.forEach((act) => {
-    const actRef = doc(db, 'clinics', clinicId, 'activities', act.id);
-    seedBatch.set(actRef, {
-      ...act,
-      clinicId,
-      createdByUid: uid,
-      createdAt: serverTimestamp(),
-    });
-  });
-
-  try {
-    await seedBatch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `clinics/${clinicId}/patients`);
-  }
-}
-
-export async function resetClinicSampleRecords(
-  clinicId: string,
-  uid: string
-): Promise<void> {
-  const subcollections = ['patients', 'appointments', 'checkIns', 'activities'] as const;
-  try {
-    const deleteBatch = writeBatch(db);
-    for (const sub of subcollections) {
-      const q = query(
-        collection(db, 'clinics', clinicId, sub),
-        where('clinicId', '==', clinicId),
-        limit(100)
-      );
-      const snap = await getDocs(q);
-      snap.docs.forEach((d) => deleteBatch.delete(d.ref));
-    }
-    await deleteBatch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `clinics/${clinicId}`);
-  }
-
-  await seedClinicSampleRecords(clinicId, uid);
 }
 
 export const PATIENT_PAGE_SIZE = DEFAULT_PATIENT_PAGE_SIZE;

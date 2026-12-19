@@ -8,7 +8,6 @@ import {
   ReminderStatus,
   RepeatFrequency,
 } from '../types';
-import { TODAY_ISO } from '../data/mockData';
 import {
   addDaysToIsoDate,
   formatReminderLeadTimesSummary,
@@ -68,8 +67,7 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
   onSelectPatient,
 }) => {
   const resolvedTz = resolveClinicTimezone(clinicTimezone);
-  const activeTodayIso =
-    todayIso ?? (clinicTimezone ? getClinicTodayIso(resolvedTz) : TODAY_ISO);
+  const activeTodayIso = todayIso ?? getClinicTodayIso(resolvedTz);
   const [patientId, setPatientId] = useState(
     preselectedPatientId || patients[0]?.id || ''
   );
@@ -119,7 +117,7 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
     setErrorMsg('');
 
     if (!patientId || !patients.some((p) => p.id === patientId)) {
-      setErrorMsg('Please select a sample patient before scheduling an appointment.');
+      setErrorMsg('Please select a patient before scheduling an appointment.');
       return;
     }
     if (!date) {
@@ -176,7 +174,7 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Select Sample Patient <span className="text-rose-600">*</span>
+              Select Patient <span className="text-rose-600">*</span>
             </label>
             <select
               value={patientId}
@@ -188,7 +186,7 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
               disabled={patients.length === 0}
             >
               {patients.length === 0 ? (
-                <option value="">No sample patients available — add a patient first</option>
+                <option value="">No patients available — add a patient first</option>
               ) : (
                 patients.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -362,7 +360,9 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
 
         {visibleList.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
-            No appointments found for filter "{activeTab}".
+            {appointments.length === 0
+              ? 'No follow-up appointments scheduled yet. Use the form to schedule your first appointment.'
+              : `No appointments found for filter "${activeTab}".`}
           </div>
         ) : (
           <div className="divide-y divide-slate-100">

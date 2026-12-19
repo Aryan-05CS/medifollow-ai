@@ -18,7 +18,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ActivityItem, Appointment, CheckInSubmission, Patient } from '../types';
-import { TODAY_ISO } from '../data/mockData';
 import {
   formatPatientArchiveTimestamp,
   isPatientArchived,
@@ -98,8 +97,7 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
   onDeleteAppointment,
   onMarkCheckInReviewed,
 }) => {
-  const activeTodayIso =
-    todayIso ?? (clinicTimezone ? getClinicTodayIso(clinicTimezone) : TODAY_ISO);
+  const activeTodayIso = todayIso ?? getClinicTodayIso(clinicTimezone);
   const [noteText, setNoteText] = useState('');
   const [noteError, setNoteError] = useState('');
   const [noteCategory, setNoteCategory] = useState<
@@ -242,7 +240,7 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
           <select
             value={patient.id}
             onChange={(e) => onSelectPatient(e.target.value)}
-            aria-label="Switch sample patient profile"
+            aria-label="Switch patient profile"
             className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
           >
             {allPatients.map((p) => (

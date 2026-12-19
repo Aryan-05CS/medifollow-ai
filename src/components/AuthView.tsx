@@ -12,9 +12,10 @@ interface AuthViewProps {
   onCompleteOnboarding?: (input: {
     clinicId: string;
     clinicName: string;
+    clinicLocation: string;
+    clinicPhone: string;
     role: 'clinician' | 'staff';
     specialty: string;
-    seedSampleData: boolean;
   }) => Promise<void>;
 }
 
@@ -30,12 +31,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   const defaultClinicId = user
     ? sanitizeId(`clinic-${user.uid.slice(0, 8).toLowerCase()}`)
-    : 'clinic-harborview';
-  const [clinicName, setClinicName] = useState('Harborview Diabetes & Metabolic Clinic');
+    : '';
+  const [clinicName, setClinicName] = useState('');
   const [clinicId, setClinicId] = useState(defaultClinicId);
+  const [clinicLocation, setClinicLocation] = useState('');
+  const [clinicPhone, setClinicPhone] = useState('');
   const [role, setRole] = useState<'clinician' | 'staff'>('clinician');
-  const [specialty, setSpecialty] = useState('Adult Diabetes Care Coordination');
-  const [seedSampleData, setSeedSampleData] = useState(true);
+  const [specialty, setSpecialty] = useState('');
 
   const handleGoogleSignIn = async () => {
     setAuthError('');
@@ -77,9 +79,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
       await onCompleteOnboarding({
         clinicId: cleanedId,
         clinicName: clinicName.trim(),
+        clinicLocation: clinicLocation.trim(),
+        clinicPhone: clinicPhone.trim(),
         role,
         specialty: specialty.trim() || 'Diabetes Care Coordination',
-        seedSampleData,
       });
     }
   };
@@ -92,7 +95,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       <div className="bg-navy-50 border-b border-navy-100 px-6 py-2.5 flex items-center justify-center gap-2 text-xs text-navy-900">
         <Info className="w-3.5 h-3.5 text-teal-700 shrink-0" aria-hidden="true" />
         <span className="font-medium">
-          Prototype only. Sample data is fictional. Not intended for clinical decision-making.
+          Prototype only. Not intended for clinical decision-making or real patient medical data.
         </span>
       </div>
 
@@ -183,12 +186,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Clinic Name
+                  Clinic Name <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
                   value={clinicName}
                   onChange={(e) => setClinicName(e.target.value)}
+                  placeholder="Enter your clinic name"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
                 />
               </div>
@@ -196,12 +200,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Assigned Clinic ID
+                    Assigned Clinic ID <span className="text-rose-600">*</span>
                   </label>
                   <input
                     type="text"
                     value={clinicId}
                     onChange={(e) => setClinicId(sanitizeId(e.target.value))}
+                    placeholder="e.g., my-clinic-01"
                     className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
                   />
                 </div>
@@ -228,22 +233,43 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   type="text"
                   value={specialty}
                   onChange={(e) => setSpecialty(e.target.value)}
+                  placeholder="e.g., Diabetes & Metabolic Care"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
                 />
               </div>
 
-              <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={seedSampleData}
-                  onChange={(e) => setSeedSampleData(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-                />
-                <span className="text-xs text-slate-700 leading-relaxed">
-                  Load 10 fictional sample patients, follow-up appointments, and check-ins into
-                  this clinic&apos;s Firestore database for testing.
-                </span>
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Location <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={clinicLocation}
+                    onChange={(e) => setClinicLocation(e.target.value)}
+                    placeholder="City or suite"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Clinic Phone <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={clinicPhone}
+                    onChange={(e) => setClinicPhone(e.target.value)}
+                    placeholder="Front desk number"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 bg-teal-50/70 border border-teal-200/80 rounded-lg text-xs text-teal-900 leading-relaxed">
+                Your workspace will start completely empty (0 patients, 0 appointments, and 0
+                check-ins). After setup, you can add your own clinic records and invite team
+                members.
+              </div>
 
               <div className="flex items-center justify-between gap-3 pt-2">
                 <button

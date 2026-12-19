@@ -105,9 +105,10 @@ describe('Phase 4 Security Audit & Hardening Verification', () => {
     });
   });
 
-  it('rejects revoked or disabled clinician tokens cleanly with 401 and checks checkRevoked=true in server.ts', async () => {
+  it('rejects revoked or disabled clinician tokens cleanly with 401 and uses Starter Tier-compatible verifyIdToken(token) in server.ts', async () => {
     const serverSource = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
-    assert.match(serverSource, /adminAuth\.verifyIdToken\(\s*token\s*,\s*true\s*\)/);
+    assert.match(serverSource, /adminAuth\.verifyIdToken\(\s*token\s*\)/);
+    assert.doesNotMatch(serverSource, /adminAuth\.verifyIdToken\(\s*token\s*,\s*true\s*\)/);
 
     const app = createPortalApp({
       restClient: createNoopRestClient(),

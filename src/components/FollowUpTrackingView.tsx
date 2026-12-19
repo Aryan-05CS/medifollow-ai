@@ -12,7 +12,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Appointment, CheckInSubmission, FollowUpStatus, Patient, StaffDoctor } from '../types';
-import { TODAY_ISO } from '../data/mockData';
 import { StatusIndicator } from './StatusIndicator';
 import {
   TrackingCategory,
@@ -77,8 +76,7 @@ export const FollowUpTrackingView: React.FC<FollowUpTrackingViewProps> = ({
   onEditAppointment,
   onDeleteAppointment,
 }) => {
-  const activeTodayIso =
-    todayIso ?? (clinicTimezone ? getClinicTodayIso(clinicTimezone) : TODAY_ISO);
+  const activeTodayIso = todayIso ?? getClinicTodayIso(clinicTimezone);
   const [statusFilter, setStatusFilter] = useState<TrackingCategory>(
     (initialFilter as TrackingCategory) || 'All'
   );
@@ -206,7 +204,11 @@ export const FollowUpTrackingView: React.FC<FollowUpTrackingViewProps> = ({
 
         {filtered.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-500">
-            <p>No records match your selected tracking filter "{statusFilter}".</p>
+            <p>
+              {patients.length === 0
+                ? 'No patients are currently registered in this clinic. Add your first patient to begin follow-up tracking.'
+                : `No records match your selected tracking filter "${statusFilter}".`}
+            </p>
             {(searchQuery || doctorFilter !== 'All' || statusFilter !== 'All') && (
               <button
                 type="button"

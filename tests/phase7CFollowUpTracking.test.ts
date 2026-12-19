@@ -7,7 +7,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { DashboardView } from '../src/components/DashboardView.tsx';
 import { FollowUpTrackingView } from '../src/components/FollowUpTrackingView.tsx';
 import { PatientProfileView } from '../src/components/PatientProfileView.tsx';
-import { TODAY_ISO } from '../src/data/mockData.ts';
 import type { ActivityItem, Appointment, CheckInSubmission, Patient } from '../src/types.ts';
 import {
   computeTrackingCategoryCounts,
@@ -29,6 +28,7 @@ import {
   computePatientSyncAfterAppointmentCompletion,
 } from '../src/utils/patientHelpers.ts';
 
+const TODAY_ISO = '2026-12-15';
 const ROOT = process.cwd();
 const appTsx = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
 const firestoreRules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
@@ -346,6 +346,7 @@ describe('Phase 7C: Follow-Up Tracking and Overdue Appointment Management', () =
         appointments,
         checkIns,
         activities,
+        todayIso: TODAY_ISO,
         currentUid: 'uid-clinician-1',
         memberDirectory: {
           'uid-clinician-1': { displayName: 'Dr. Claire Bennett' },
@@ -441,6 +442,7 @@ describe('Phase 7C: Follow-Up Tracking and Overdue Appointment Management', () =
         appointments,
         checkIns: [],
         activities: [],
+        todayIso: TODAY_ISO,
         onNavigate: () => {},
         onSelectPatient: () => {},
         onOpenAddPatient: () => {},
@@ -464,6 +466,7 @@ describe('Phase 7C: Follow-Up Tracking and Overdue Appointment Management', () =
         appointments,
         checkIns: [],
         doctors: [{ id: 'DR-01', name: 'Dr. Claire Bennett, MD', role: 'Clinician', specialty: 'Endocrinology', email: 'c@clinic.org' }],
+        todayIso: TODAY_ISO,
         initialFilter: 'All',
         onSelectPatient: () => {},
         onScheduleForPatient: () => {},

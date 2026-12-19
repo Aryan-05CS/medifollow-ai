@@ -41,7 +41,7 @@ import {
   StaffRole,
   StaffDoctor,
 } from './types';
-import { initialSettings } from './data/mockData';
+import { createEmptyClinicSettings, getDisplayInitials } from './utils/clinicDefaults';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
 import {
   PatientFirestoreCursor,
@@ -59,7 +59,6 @@ import {
   fetchPatientsPage,
   fetchUserClinicProfile,
   markCheckInReviewedDoc,
-  resetClinicSampleRecords,
   restorePatientDoc,
   syncUserProfileRole,
   updateAppointmentDoc,
@@ -155,7 +154,7 @@ const NAV_ITEMS: Array<{
 
 const MODULE_DESCRIPTIONS: Record<ModuleId, string> = {
   dashboard: 'Clinic follow-up overview, today’s schedule, and staff triage queue',
-  patients: 'Fictional diabetes clinic roster with search, care categories, and status filters',
+  patients: 'Clinic patient roster with search, care categories, and status filters',
   'patient-profile': 'Care coordination summary, visit history, check-ins, and clinician notes',
   scheduler: 'Schedule recurring follow-up appointments and manage reminder status',
   'check-in': 'Staff preview of configurable patient check-in form and submission queue',
@@ -233,7 +232,7 @@ export default function App() {
   const [checkIns, setCheckIns] = useState<CheckInSubmission[]>([]);
   const [portalInvitations, setPortalInvitations] = useState<PortalInvitation[]>([]);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
-  const [settings, setSettings] = useState<ClinicSettings>(initialSettings);
+  const [settings, setSettings] = useState<ClinicSettings>(() => createEmptyClinicSettings());
 
   const [selectedPatientId, setSelectedPatientId] = useState<string>('');
   const [schedulerPreselectPatientId, setSchedulerPreselectPatientId] = useState<
@@ -265,7 +264,7 @@ export default function App() {
     setCheckIns([]);
     setPortalInvitations([]);
     setActivities([]);
-    setSettings(initialSettings);
+    setSettings(createEmptyClinicSettings());
     setSelectedPatientId('');
     setSchedulerPreselectPatientId(null);
     setTrackingFilter('All');
@@ -784,9 +783,10 @@ export default function App() {
   const handleCompleteOnboarding = async (input: {
     clinicId: string;
     clinicName: string;
+    clinicLocation?: string;
+    clinicPhone?: string;
     role: 'clinician' | 'staff';
     specialty: string;
-    seedSampleData: boolean;
   }) => {
     if (!firebaseUser) return;
     setOnboardingSubmitting(true);
@@ -903,7 +903,7 @@ export default function App() {
 
       const activity = buildActivityRecord({
         type: 'patient',
-        title: `New sample patient registered: ${newPatient.name}`,
+        title: `New patient registered: ${newPatient.name}`,
         detail: `${newPatient.careCategory} · Assigned to ${newPatient.assignedDoctorName}`,
         patientId: newId,
       });
@@ -919,7 +919,7 @@ export default function App() {
       }
       showFeedback(
         'success',
-        `Sample patient ${newPatient.name} (${newId}) saved to Cloud Firestore.`
+        `Patient ${newPatient.name} (${newId}) saved to Cloud Firestore.`
       );
     } catch (err) {
       showFeedback(
@@ -939,7 +939,7 @@ export default function App() {
       const relatedChks = checkIns.filter((c) => c.patientId === updated.id);
       const activity = buildActivityRecord({
         type: 'patient',
-        title: `Updated sample patient record: ${updated.name}`,
+        title: `Updated patient record: ${updated.name}`,
         detail: `${updated.careCategory} · ${updated.assignedDoctorName}`,
         patientId: updated.id,
       });
@@ -953,7 +953,7 @@ export default function App() {
         previousReminderOptIn: previousPatient?.reminderOptIn === true,
       });
       await refreshPatientsAfterMutation(updated.id);
-      showFeedback('success', `Updated sample patient record for ${updated.name}.`);
+      showFeedback('success', `Updated patient record for ${updated.name}.`);
     } catch (err) {
       showFeedback(
         'error',
@@ -1127,8 +1127,8 @@ export default function App() {
     if (!firebaseUser || !activeClinicId) return;
     const actorUid = firebaseUser.uid;
     setConfirmState({
-      title: 'Delete Sample Patient Record',
-      message: `Remove fictional patient "${patient.name}" (${patient.id}) along with their scheduled appointments and check-in history from Cloud Firestore?`,
+      title: 'Delete Patient Record',
+      message: `Remove patient "${patient.name}" (${patient.id}) along with their scheduled appointments and check-in history from Cloud Firestore?`,
       confirmLabel: 'Delete Patient',
       onConfirm: async () => {
         setIsSaving(true);
@@ -1142,8 +1142,8 @@ export default function App() {
 
           const activity = buildActivityRecord({
             type: 'patient',
-            title: `Removed sample patient: ${patient.name}`,
-            detail: `Deleted fictional record ${patient.id} and associated sample appointments.`,
+            title: `Removed patient: ${patient.name}`,
+            detail: `Deleted record ${patient.id} and associated appointments.`,
             patientId: patient.id,
           });
           await deletePatientCascadeDoc(activeClinicId, patient.id, aptIds, chkIds, {
@@ -1151,7 +1151,7 @@ export default function App() {
             activity,
           });
           await refreshPatientsAfterMutation();
-          showFeedback('success', `Deleted sample patient ${patient.name} (${patient.id}).`);
+          showFeedback('success', `Deleted patient ${patient.name} (${patient.id}).`);
           setConfirmState(null);
         } catch (err) {
           showFeedback(
@@ -1962,34 +1962,6 @@ export default function App() {
     }
   };
 
-  const handleRequestResetDemoData = () => {
-    if (!firebaseUser || !activeClinicId) return;
-    setConfirmState({
-      title: 'Restore Default Sample Data',
-      message: `Replace all patients, appointments, check-ins, and activity logs in clinic "${activeClinicId}" with the original fictional sample dataset?`,
-      confirmLabel: 'Restore Sample Data',
-      onConfirm: async () => {
-        setIsSaving(true);
-        try {
-          await resetClinicSampleRecords(activeClinicId, firebaseUser.uid);
-          await refreshPatientsAfterMutation(null, 1);
-          setConfirmState(null);
-          showFeedback(
-            'success',
-            'Restored default fictional sample dataset in Cloud Firestore.'
-          );
-        } catch (err) {
-          showFeedback(
-            'error',
-            formatFirestoreErrorMessage(err, 'Failed to restore sample data.')
-          );
-        } finally {
-          setIsSaving(false);
-        }
-      },
-    });
-  };
-
   const handleCreatePortalInvitation = async (params: {
     patientId: string;
     appointmentId: string;
@@ -2249,7 +2221,7 @@ export default function App() {
             onClick={() => handleNavigate('settings')}
             className="w-full flex items-center gap-3 text-left p-2 rounded-lg hover:bg-white/5 transition-colors"
           >
-            {!avatarFailed ? (
+            {!avatarFailed && settings.primaryDoctor.avatarUrl ? (
               <img
                 src={settings.primaryDoctor.avatarUrl}
                 alt={settings.primaryDoctor.name}
@@ -2259,7 +2231,7 @@ export default function App() {
               />
             ) : (
               <div className="w-9 h-9 rounded-full bg-teal-700 text-white flex items-center justify-center text-xs font-semibold shrink-0">
-                CB
+                {getDisplayInitials(userProfile.displayName || settings.primaryDoctor.name)}
               </div>
             )}
             <div className="min-w-0">
@@ -2347,8 +2319,7 @@ export default function App() {
           <div className="flex items-center gap-2">
             <Info className="w-3.5 h-3.5 text-teal-700 shrink-0" aria-hidden="true" />
             <span className="font-medium">
-              Prototype only. Sample data is fictional. Not intended for clinical
-              decision-making.
+              Prototype only. Not intended for clinical decision-making.
             </span>
           </div>
           <span className="text-[11px] text-slate-500 hidden md:inline">
@@ -2478,7 +2449,7 @@ export default function App() {
                 ) : (
                   <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
                     <p className="text-sm font-medium text-slate-700">
-                      No sample patients are currently saved in this clinic.
+                      No patients are currently saved in this clinic. Add your first patient to get started.
                     </p>
                     <div className="flex items-center justify-center gap-3">
                       <button
@@ -2486,14 +2457,7 @@ export default function App() {
                         onClick={handleOpenAddPatient}
                         className="px-4 py-2 text-xs font-medium text-white bg-navy-900 rounded-lg hover:bg-navy-800 transition-colors"
                       >
-                        Add Sample Patient
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleRequestResetDemoData}
-                        className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
-                      >
-                        Restore Sample Data
+                        Add First Patient
                       </button>
                     </div>
                   </div>
@@ -2625,7 +2589,6 @@ export default function App() {
                   isClinicOwner={isClinicOwner}
                   settings={settings}
                   onUpdateSettings={handleUpdateSettings}
-                  onRequestResetDemoData={handleRequestResetDemoData}
                 />
               )}
             </>
@@ -2633,7 +2596,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* Add / Edit Fictional Patient Modal */}
+      {/* Add / Edit Patient Modal */}
       <AddPatientModal
         isOpen={isPatientModalOpen}
         editingPatient={editingPatient}

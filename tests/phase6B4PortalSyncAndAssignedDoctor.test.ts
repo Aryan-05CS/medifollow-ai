@@ -52,7 +52,7 @@ describe('Phase 6B.4: Patient Portal Synchronization & Assigned Doctor Selector'
       })
     );
 
-    assert.match(html, /Register Sample Patient/);
+    assert.match(html, /Register Patient/);
     assert.match(html, /Dr\. Elena Rostova/);
     assert.match(html, /Dr\. Marcus Vance/);
   });

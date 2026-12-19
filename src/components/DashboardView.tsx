@@ -17,7 +17,6 @@ import {
   ModuleId,
   Patient,
 } from '../types';
-import { TODAY_ISO } from '../data/mockData';
 import { getClinicTodayIso } from '../utils/reminderPreferences';
 import { FollowUpOverviewChart } from './ClinicCharts';
 import { StatusIndicator } from './StatusIndicator';
@@ -59,8 +58,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onMarkCheckInReviewed,
   onResolveContactRequest,
 }) => {
-  const activeTodayIso =
-    todayIso ?? (clinicTimezone ? getClinicTodayIso(clinicTimezone) : TODAY_ISO);
+  const activeTodayIso = todayIso ?? getClinicTodayIso(clinicTimezone);
   const totalPatients = patients.length;
   const followUpsToday = appointments.filter((a) => isAppointmentDueToday(a, activeTodayIso));
   const upcomingAppointments = appointments.filter((a) =>
@@ -90,7 +88,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     {
       label: 'Total Registered Patients',
       value: totalPatients,
-      detail: 'Sample clinic roster',
+      detail: 'Registered clinic roster',
       icon: Users,
       accent: 'text-navy-900',
       onClick: () => onNavigate('patients', 'All'),
@@ -185,6 +183,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-7">
           <FollowUpOverviewChart
+            appointments={appointments}
+            todayIso={activeTodayIso}
             totalUpcoming={upcomingAppointments.length}
             totalCompleted={completedCount}
             totalOverdue={totalOverdueCount}
@@ -215,7 +215,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {followUpsToday.length === 0 ? (
             <div className="p-6 text-center text-sm text-slate-500">
-              No appointments remaining for today.
+              {appointments.length === 0
+                ? 'No appointments scheduled yet. Add a patient and schedule your first follow-up.'
+                : 'No appointments remaining for today.'}
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
@@ -456,8 +458,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               overdueFollowUps.length === 0 &&
               overduePatientDateOnly.length === 0 &&
               missedAppointments.length === 0 && (
-                <div className="p-6 text-center text-sm text-slate-500">
-                  All follow-up coordination queues are up to date.
+                <div className="p-6 text-center space-y-2.5">
+                  <p className="text-sm text-slate-500">
+                    {totalPatients === 0 && appointments.length === 0
+                      ? 'Your clinic workspace is empty. Add your first patient to start tracking follow-ups.'
+                      : 'All follow-up coordination queues are up to date.'}
+                  </p>
+                  {totalPatients === 0 && (
+                    <button
+                      type="button"
+                      onClick={onOpenAddPatient}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-navy-900 rounded-lg hover:bg-navy-800 transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add First Patient</span>
+                    </button>
+                  )}
                 </div>
               )}
           </div>
@@ -511,27 +527,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </p>
           </div>
           <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
-            {activities.slice(0, 8).map((item) => (
-              <div key={item.id} className="px-5 py-3.5 hover:bg-slate-50/60 transition-colors">
-                <div className="flex items-baseline justify-between gap-2">
-                  {item.patientId ? (
-                    <button
-                      type="button"
-                      onClick={() => onSelectPatient(item.patientId!)}
-                      className="text-sm font-medium text-slate-900 hover:text-teal-700 text-left"
-                    >
-                      {item.title}
-                    </button>
-                  ) : (
-                    <span className="text-sm font-medium text-slate-900">{item.title}</span>
-                  )}
-                  <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
-                    {item.timestamp}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">{item.detail}</p>
+            {activities.length === 0 ? (
+              <div className="p-6 text-center text-sm text-slate-500">
+                No activity history yet. Adding patients, scheduling appointments, and reviewing
+                check-ins will appear here.
               </div>
-            ))}
+            ) : (
+              activities.slice(0, 8).map((item) => (
+                <div key={item.id} className="px-5 py-3.5 hover:bg-slate-50/60 transition-colors">
+                  <div className="flex items-baseline justify-between gap-2">
+                    {item.patientId ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectPatient(item.patientId!)}
+                        className="text-sm font-medium text-slate-900 hover:text-teal-700 text-left"
+                      >
+                        {item.title}
+                      </button>
+                    ) : (
+                      <span className="text-sm font-medium text-slate-900">{item.title}</span>
+                    )}
+                    <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                      {item.timestamp}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">{item.detail}</p>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>

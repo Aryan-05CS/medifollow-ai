@@ -115,8 +115,14 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
 
 export function createPortalApp(deps: PortalAppDependencies = {}): express.Express {
   const restClient = deps.restClient ?? defaultRestClient;
+  // Starter Tier compatibility: omit checkRevoked=true because token revocation checks
+  // require IAM + Identity Toolkit API access that is unavailable on Google-hosted
+  // Starter Tier projects (verified in Phase 8A: auth/internal-error on project 930165755703).
+  // verifyIdToken(token) still verifies the Firebase JWT signature, issuer, audience, and expiry
+  // locally against Google's public certificates. Immediate clinic access revocation is enforced
+  // on every protected request via active membership checks (status === 'active').
   const verifyIdToken =
-    deps.verifyIdToken ?? ((token: string) => adminAuth.verifyIdToken(token, true));
+    deps.verifyIdToken ?? ((token: string) => adminAuth.verifyIdToken(token));
 
   /**
    * STARTER TIER RATE-LIMITING LIMITATION:
@@ -198,37 +204,140 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
     }
   );
 
-  async function authenticateClinician(
-    req: express.Request
-  ): Promise<{
+  interface AuthenticatedClinician {
     uid: string;
     emailVerified: boolean;
     email: string;
     name: string;
     idToken: string;
-  } | null> {
+  }
+
+  type AuthVerificationResult =
+    | { ok: true; caller: AuthenticatedClinician }
+    | { ok: false; status: 401; code: 'UNAUTHENTICATED'; error: string }
+    | { ok: false; status: 503; code: 'AUTH_SERVICE_UNAVAILABLE'; error: string };
+
+  const TOKEN_INVALID_CODES = new Set([
+    'auth/argument-error',
+    'auth/invalid-id-token',
+    'auth/id-token-revoked',
+    'auth/user-disabled',
+    'auth/user-not-found',
+  ]);
+
+  function classifyVerifyIdTokenError(
+    err: unknown,
+    unauthenticatedMessage: string
+  ): Exclude<AuthVerificationResult, { ok: true }> {
+    const rawCode =
+      err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : '';
+
+    if (rawCode === 'auth/id-token-expired') {
+      return {
+        ok: false,
+        status: 401,
+        code: 'UNAUTHENTICATED',
+        error: 'Firebase authentication token has expired. Please sign in again.',
+      };
+    }
+
+    if (TOKEN_INVALID_CODES.has(rawCode)) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'UNAUTHENTICATED',
+        error: unauthenticatedMessage,
+      };
+    }
+
+    // Log only a safe code/classification (never tokens, headers, bodies, or patient data).
+    const safeCode = /^[a-zA-Z0-9_/-]{1,64}$/.test(rawCode) ? rawCode : 'UNKNOWN_AUTH_ERROR';
+    console.error('Auth verification infrastructure error:', safeCode);
+    return {
+      ok: false,
+      status: 503,
+      code: 'AUTH_SERVICE_UNAVAILABLE',
+      error: 'Authentication service is temporarily unavailable. Please try again shortly.',
+    };
+  }
+
+  async function authenticateClinician(
+    req: express.Request,
+    unauthenticatedMessage = 'Valid Firebase authentication token is required.'
+  ): Promise<AuthVerificationResult> {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return null;
+      return {
+        ok: false,
+        status: 401,
+        code: 'UNAUTHENTICATED',
+        error: unauthenticatedMessage,
+      };
     }
     const idToken = authHeader.slice(7).trim();
-    if (!idToken) return null;
+    if (!idToken) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'UNAUTHENTICATED',
+        error: unauthenticatedMessage,
+      };
+    }
 
     try {
       const decoded = await verifyIdToken(idToken);
       if (!decoded || typeof decoded.uid !== 'string' || !decoded.uid) {
-        return null;
+        return {
+          ok: false,
+          status: 401,
+          code: 'UNAUTHENTICATED',
+          error: unauthenticatedMessage,
+        };
       }
       return {
-        uid: decoded.uid,
-        emailVerified: decoded.email_verified === true,
-        email: typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '',
-        name: typeof decoded.name === 'string' ? decoded.name.trim() : '',
-        idToken,
+        ok: true,
+        caller: {
+          uid: decoded.uid,
+          emailVerified: decoded.email_verified === true,
+          email: typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '',
+          name: typeof decoded.name === 'string' ? decoded.name.trim() : '',
+          idToken,
+        },
       };
-    } catch {
+    } catch (err) {
+      return classifyVerifyIdTokenError(err, unauthenticatedMessage);
+    }
+  }
+
+  async function requireVerifiedClinician(
+    req: express.Request,
+    res: express.Response,
+    options?: {
+      unauthenticatedMessage?: string;
+      emailNotVerifiedMessage?: string;
+    }
+  ): Promise<AuthenticatedClinician | null> {
+    const authResult = await authenticateClinician(
+      req,
+      options?.unauthenticatedMessage ?? 'Valid Firebase authentication token is required.'
+    );
+    if (!authResult.ok) {
+      res.status(authResult.status).json({
+        code: authResult.code,
+        error: authResult.error,
+      });
       return null;
     }
+    if (!authResult.caller.emailVerified) {
+      res.status(403).json({
+        code: 'EMAIL_NOT_VERIFIED',
+        error: options?.emailNotVerifiedMessage ?? 'Verified email is required.',
+      });
+      return null;
+    }
+    return authResult.caller;
   }
 
   // Authenticated Clinic Route: Create Invitation
@@ -238,19 +347,11 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required before creating patient invitations.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res, {
+      emailNotVerifiedMessage:
+        'Verified email is required before creating patient invitations.',
+    });
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -295,19 +396,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -347,19 +437,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -387,19 +466,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -426,19 +494,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -478,19 +535,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -591,19 +637,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -630,19 +665,11 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required before creating staff invitations.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res, {
+      emailNotVerifiedMessage:
+        'Verified email is required before creating staff invitations.',
+    });
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -685,19 +712,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -737,19 +753,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -791,19 +796,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -843,19 +837,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -895,19 +878,13 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Please sign in with your Google account to view this staff invitation.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'A verified Google account email is required to join a clinic.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res, {
+      unauthenticatedMessage:
+        'Please sign in with your Google account to view this staff invitation.',
+      emailNotVerifiedMessage:
+        'A verified Google account email is required to join a clinic.',
+    });
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`join-uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -957,19 +934,13 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Please sign in with your Google account to accept this staff invitation.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'A verified Google account email is required to join a clinic.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res, {
+      unauthenticatedMessage:
+        'Please sign in with your Google account to accept this staff invitation.',
+      emailNotVerifiedMessage:
+        'A verified Google account email is required to join a clinic.',
+    });
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`join-accept-uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -1025,19 +996,11 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required before dispatching reminders.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res, {
+      emailNotVerifiedMessage:
+        'Verified email is required before dispatching reminders.',
+    });
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -1088,19 +1051,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -1140,19 +1092,11 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required before retrying reminders.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res, {
+      emailNotVerifiedMessage:
+        'Verified email is required before retrying reminders.',
+    });
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {
@@ -1202,19 +1146,8 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return sendRateLimitExceeded(res, ipCheck.retryAfterSeconds);
     }
 
-    const caller = await authenticateClinician(req);
-    if (!caller) {
-      return res.status(401).json({
-        code: 'UNAUTHENTICATED',
-        error: 'Valid Firebase authentication token is required.',
-      });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Verified email is required.',
-      });
-    }
+    const caller = await requireVerifiedClinician(req, res);
+    if (!caller) return;
 
     const uidCheck = clinicActionLimiter.check(`uid:${caller.uid}`);
     if (!uidCheck.allowed) {

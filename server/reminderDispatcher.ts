@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { type FirestoreRestClient } from './firestoreRest.ts';
+import { FirestoreRestError, type FirestoreRestClient } from './firestoreRest.ts';
 import { PortalServiceError } from './portalService.ts';
 import type {
   ReminderDeliveryAdapter,
@@ -46,6 +46,51 @@ function assertValidId(value: unknown, code: string, label: string): string {
     throw new PortalServiceError(400, code, `Invalid ${label}.`);
   }
   return value;
+}
+
+async function assertActiveClinicMemberForReminders(
+  restClient: FirestoreRestClient,
+  clinicId: string,
+  uid: string,
+  idToken: string,
+  errorMessage: string
+): Promise<void> {
+  let memberDoc;
+  try {
+    memberDoc = await restClient.getDocument<{ status?: string; clinicId?: string }>(
+      `clinics/${clinicId}/members/${uid}`,
+      idToken
+    );
+  } catch (err) {
+    if (err instanceof FirestoreRestError) {
+      if (err.firestoreStatus === 'UNAUTHENTICATED') {
+        throw new PortalServiceError(
+          401,
+          'UNAUTHENTICATED',
+          'Valid Firebase authentication token is required.'
+        );
+      }
+      if (err.firestoreStatus === 'PERMISSION_DENIED') {
+        throw new PortalServiceError(403, 'FORBIDDEN_CLINIC_MEMBER', errorMessage);
+      }
+      if (err.firestoreStatus === 'DEADLINE_EXCEEDED' || err.firestoreStatus === 'UNAVAILABLE') {
+        throw new PortalServiceError(
+          503,
+          'SERVICE_UNAVAILABLE',
+          'Authentication or clinic membership service is temporarily unavailable. Please try again shortly.'
+        );
+      }
+    }
+    throw err;
+  }
+
+  if (
+    !memberDoc ||
+    memberDoc.data.status !== 'active' ||
+    (memberDoc.data.clinicId !== undefined && memberDoc.data.clinicId !== clinicId)
+  ) {
+    throw new PortalServiceError(403, 'FORBIDDEN_CLINIC_MEMBER', errorMessage);
+  }
 }
 
 function isPatientArchived(patientData: { recordStatus?: string; status?: string }): boolean {
@@ -744,17 +789,13 @@ export async function dispatchAppointmentReminder(
   }
 
   // 1. Verify caller is active clinic member
-  const memberDoc = await restClient.getDocument<{ status?: string; clinicId?: string }>(
-    `clinics/${clinicId}/members/${req.uid}`,
-    req.idToken
+  await assertActiveClinicMemberForReminders(
+    restClient,
+    clinicId,
+    req.uid,
+    req.idToken,
+    'Active clinic membership is required to dispatch reminders.'
   );
-  if (!memberDoc || memberDoc.data.status !== 'active') {
-    throw new PortalServiceError(
-      403,
-      'FORBIDDEN_CLINIC_MEMBER',
-      'Active clinic membership is required to dispatch reminders.'
-    );
-  }
 
   // 2. Fetch clinic settings for timezone, lead times, notifications & name
   const clinicDoc = await restClient.getDocument<{
@@ -1303,17 +1344,13 @@ export async function listClinicReminderLogs(
 }> {
   const clinicId = assertValidId(options.clinicId, 'INVALID_CLINIC_ID', 'clinic ID');
 
-  const memberDoc = await restClient.getDocument<{ status?: string }>(
-    `clinics/${clinicId}/members/${options.uid}`,
-    options.idToken
+  await assertActiveClinicMemberForReminders(
+    restClient,
+    clinicId,
+    options.uid,
+    options.idToken,
+    'Active clinic membership is required to view reminder delivery history.'
   );
-  if (!memberDoc || memberDoc.data.status !== 'active') {
-    throw new PortalServiceError(
-      403,
-      'FORBIDDEN_CLINIC_MEMBER',
-      'Active clinic membership is required to view reminder delivery history.'
-    );
-  }
 
   const pageSize = Math.min(
     Math.max(1, Number.isFinite(options.limit) ? Number(options.limit) : 50),
@@ -1496,17 +1533,13 @@ export async function retryReminderDelivery(
       ? assertValidId(req.retryRequestId.trim(), 'INVALID_RETRY_REQUEST_ID', 'retry request ID')
       : crypto.randomUUID();
 
-  const memberDoc = await restClient.getDocument<{ status?: string }>(
-    `clinics/${clinicId}/members/${req.uid}`,
-    req.idToken
+  await assertActiveClinicMemberForReminders(
+    restClient,
+    clinicId,
+    req.uid,
+    req.idToken,
+    'Active clinic membership is required to retry reminder deliveries.'
   );
-  if (!memberDoc || memberDoc.data.status !== 'active') {
-    throw new PortalServiceError(
-      403,
-      'FORBIDDEN_CLINIC_MEMBER',
-      'Active clinic membership is required to retry reminder deliveries.'
-    );
-  }
 
   // Look up original log in server-authoritative in-memory mock logs first,
   // then fall back to read-only historical Firestore reminderDeliveryLogs.
@@ -1991,17 +2024,13 @@ export async function resolveStaleReservation(
   const clinicId = assertValidId(options.clinicId, 'INVALID_CLINIC_ID', 'clinic ID');
   const reservationId = assertValidId(options.reservationId, 'INVALID_RESERVATION_ID', 'reservation ID');
 
-  const memberDoc = await restClient.getDocument<{ status?: string }>(
-    `clinics/${clinicId}/members/${options.uid}`,
-    options.idToken
+  await assertActiveClinicMemberForReminders(
+    restClient,
+    clinicId,
+    options.uid,
+    options.idToken,
+    'Active clinic membership is required to resolve reservations.'
   );
-  if (!memberDoc || memberDoc.data.status !== 'active') {
-    throw new PortalServiceError(
-      403,
-      'FORBIDDEN_CLINIC_MEMBER',
-      'Active clinic membership is required to resolve reservations.'
-    );
-  }
 
   if (options.resolution !== 'stale' && options.resolution !== 'interrupted') {
     throw new PortalServiceError(

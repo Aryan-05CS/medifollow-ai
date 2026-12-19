@@ -275,10 +275,10 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
           <div className="p-10 text-center space-y-3">
             <p className="text-sm text-slate-600 font-medium">
               {patients.length === 0
-                ? 'No sample patients are currently saved in this clinic.'
+                ? 'No patients are currently saved in this clinic. Add your first patient to get started.'
                 : hasMorePatients
                   ? `No matching patients found in the ${patients.length} loaded records. Additional records exist in Cloud Firestore.`
-                  : 'No sample patients match your current filters.'}
+                  : 'No patients match your current filters.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2.5">
               {patients.length === 0 ? (
@@ -287,7 +287,7 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
                   onClick={onOpenAddPatient}
                   className="px-4 py-2 text-xs font-medium text-white bg-navy-900 rounded-lg hover:bg-navy-800 transition-colors whitespace-nowrap"
                 >
-                  Add First Sample Patient
+                  Add First Patient
                 </button>
               ) : (
                 <>
@@ -322,7 +322,7 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
                     <th className="py-3 px-4 whitespace-nowrap">Patient ID</th>
-                    <th className="py-3 px-4 whitespace-nowrap">Fictional Name</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Patient Name</th>
                     <th className="py-3 px-4 whitespace-nowrap text-right">Age</th>
                     <th className="py-3 px-4 whitespace-nowrap">Contact</th>
                     <th className="py-3 px-4 whitespace-nowrap">Care Category</th>
@@ -428,7 +428,7 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
                               type="button"
                               onClick={() => onEditPatient(patient)}
                               className="p-1.5 text-slate-500 hover:text-navy-900 hover:bg-slate-100 rounded-md transition-colors"
-                              title="Edit Sample Patient"
+                              title="Edit Patient"
                               aria-label={`Edit ${patient.name}`}
                             >
                               <Pencil className="w-4 h-4" />

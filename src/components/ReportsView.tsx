@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Eye, Printer } from 'lucide-react';
 import { Appointment, CheckInSubmission, Patient, StaffDoctor } from '../types';
-import { TODAY_ISO } from '../data/mockData';
 import { getClinicTodayIso } from '../utils/reminderPreferences';
 import { escapeCsvCell } from '../utils/sanitization';
 import { StatusIndicator } from './StatusIndicator';
@@ -25,8 +24,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   clinicTimezone,
   todayIso,
 }) => {
-  const activeTodayIso =
-    todayIso ?? (clinicTimezone ? getClinicTodayIso(clinicTimezone) : TODAY_ISO);
+  const activeTodayIso = todayIso ?? getClinicTodayIso(clinicTimezone);
   const [doctorFilter, setDoctorFilter] = useState<string>('All');
   const [showPrintPreview, setShowPrintPreview] = useState(false);
 
@@ -45,7 +43,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const upcoming = filteredAppointments.filter((a) => a.status === 'Scheduled').length;
   const totalTrackable = completed + overdue + upcoming;
   const completionRate =
-    completed + overdue > 0 ? Math.round((completed / (completed + overdue)) * 100) : 100;
+    completed + overdue > 0 ? Math.round((completed / (completed + overdue)) * 100) : 0;
 
   const reviewedCheckIns = checkIns.filter((c) => c.reviewStatus === 'Reviewed').length;
   const awaitingCheckIns = checkIns.filter(
@@ -55,7 +53,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const handleExportCsv = () => {
     const headers = [
       'Patient ID',
-      'Fictional Patient Name',
+      'Patient Name',
       'Care Category',
       'Assigned Doctor',
       'Last Visit',
@@ -77,7 +75,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `medifollow-sample-report-${activeTodayIso}.csv`);
+    link.setAttribute('download', `medifollow-report-${activeTodayIso}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -212,7 +210,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               Generated: {activeTodayIso}
               {clinicTimezone ? ` (${clinicTimezone})` : ''}
             </div>
-            <div>Scope: {doctorFilter} · Sample Data</div>
+            <div>Scope: {doctorFilter}</div>
           </div>
         </div>
 
@@ -221,7 +219,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
                 <th className="py-3 px-4">Patient ID</th>
-                <th className="py-3 px-4">Fictional Name</th>
+                <th className="py-3 px-4">Patient Name</th>
                 <th className="py-3 px-4">Care Category</th>
                 <th className="py-3 px-4">Assigned Doctor</th>
                 <th className="py-3 px-4">Last Visit</th>
@@ -230,29 +228,38 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {filteredPatients.map((p) => (
-                <tr key={p.id}>
-                  <td className="py-3 px-4 font-mono tabular-nums text-slate-600">{p.id}</td>
-                  <td className="py-3 px-4 font-medium text-slate-900">{p.name}</td>
-                  <td className="py-3 px-4 text-slate-700">{p.careCategory}</td>
-                  <td className="py-3 px-4 text-slate-700">{p.assignedDoctorName}</td>
-                  <td className="py-3 px-4 font-mono tabular-nums text-slate-600">
-                    {p.lastAppointment}
-                  </td>
-                  <td className="py-3 px-4 font-mono tabular-nums text-slate-800">
-                    {p.nextFollowUp ?? '—'}
-                  </td>
-                  <td className="py-3 px-4">
-                    <StatusIndicator status={p.status} />
+              {filteredPatients.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 px-4 text-center text-sm text-slate-500">
+                    No patient records available for this report yet. Add a patient to generate
+                    operational summaries.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filteredPatients.map((p) => (
+                  <tr key={p.id}>
+                    <td className="py-3 px-4 font-mono tabular-nums text-slate-600">{p.id}</td>
+                    <td className="py-3 px-4 font-medium text-slate-900">{p.name}</td>
+                    <td className="py-3 px-4 text-slate-700">{p.careCategory}</td>
+                    <td className="py-3 px-4 text-slate-700">{p.assignedDoctorName}</td>
+                    <td className="py-3 px-4 font-mono tabular-nums text-slate-600">
+                      {p.lastAppointment}
+                    </td>
+                    <td className="py-3 px-4 font-mono tabular-nums text-slate-800">
+                      {p.nextFollowUp ?? '—'}
+                    </td>
+                    <td className="py-3 px-4">
+                      <StatusIndicator status={p.status} />
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
 
         <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500">
-          Prototype only. Sample data is fictional. Not intended for clinical decision-making.
+          Prototype only. Not intended for clinical decision-making.
         </div>
       </div>
     </div>

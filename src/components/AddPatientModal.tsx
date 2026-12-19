@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { CareCategory, FollowUpStatus, Patient, StaffDoctor } from '../types';
-import { TODAY_ISO } from '../data/mockData';
 import {
   PATIENT_EMAIL_MAX_LEN,
   PATIENT_NAME_MAX_LEN,
@@ -37,8 +36,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
   onAddPatient,
   onUpdatePatient,
 }) => {
-  const activeTodayIso =
-    todayIso ?? (clinicTimezone ? getClinicTodayIso(clinicTimezone) : TODAY_ISO);
+  const activeTodayIso = todayIso ?? getClinicTodayIso(clinicTimezone);
   const defaultNextFollowUpIso = addDaysToIsoDate(activeTodayIso, 14);
 
   const [name, setName] = useState('');
@@ -209,11 +207,11 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
           <div>
             <h2 id="add-patient-title" className="text-base font-semibold text-slate-900">
               {isEditing
-                ? `Edit Sample Patient (${editingPatient?.id})`
-                : 'Register Sample Patient'}
+                ? `Edit Patient (${editingPatient?.id})`
+                : 'Register Patient'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Fictional prototype record only. Do not enter real patient health data.
+              Prototype environment only. Do not enter real patient health data.
             </p>
           </div>
           <button
@@ -236,7 +234,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Fictional Patient Name <span className="text-rose-600">*</span>
+                Patient Name <span className="text-rose-600">*</span>
               </label>
               <input
                 type="text"
@@ -487,7 +485,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({
               type="submit"
               className="px-4 py-2 text-xs font-medium text-white bg-navy-900 rounded-lg hover:bg-navy-800 transition-colors whitespace-nowrap"
             >
-              {isEditing ? 'Save Patient Changes' : 'Add Sample Patient'}
+              {isEditing ? 'Save Patient Changes' : 'Add Patient'}
             </button>
           </div>
         </form>

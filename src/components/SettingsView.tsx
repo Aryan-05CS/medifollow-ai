@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Clock, Globe, Lock, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Check, Clock, Globe, Lock, Plus, Trash2 } from 'lucide-react';
 import {
   ClinicSettings,
   QuestionnaireQuestion,
   ReminderLeadTime,
 } from '../types';
+import { getDisplayInitials } from '../utils/clinicDefaults';
 import {
   CLINIC_TIMEZONE_OPTIONS,
   REMINDER_LEAD_TIME_OPTIONS,
@@ -19,7 +20,7 @@ interface SettingsViewProps {
   isClinicOwner?: boolean;
   settings: ClinicSettings;
   onUpdateSettings: (updated: ClinicSettings) => Promise<boolean> | boolean | void;
-  onRequestResetDemoData: () => void;
+  onRequestResetDemoData?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -27,7 +28,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   isClinicOwner = true,
   settings,
   onUpdateSettings,
-  onRequestResetDemoData,
 }) => {
   const [clinicName, setClinicName] = useState(settings.clinicName);
   const [clinicLocation, setClinicLocation] = useState(settings.clinicLocation);
@@ -175,7 +175,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex items-start gap-2.5 px-4 py-3 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-xl">
           <Lock className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
           <span>
-            Workspace settings and sample data restoration are restricted to the clinic owner.
+            Workspace settings are restricted to the clinic owner.
             You can view the current configuration below.
           </span>
         </div>
@@ -256,7 +256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Doctor Profile */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center gap-4">
-            {!avatarFailed ? (
+            {!avatarFailed && settings.primaryDoctor.avatarUrl ? (
               <img
                 src={settings.primaryDoctor.avatarUrl}
                 alt={doctorName}
@@ -266,7 +266,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             ) : (
               <div className="w-14 h-14 rounded-full bg-navy-900 text-white flex items-center justify-center text-sm font-semibold shrink-0">
-                CB
+                {getDisplayInitials(doctorName)}
               </div>
             )}
             <div>
@@ -529,27 +529,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Cloud Firestore & Sample Data Reset */}
+      {/* Cloud Firestore Workspace Info */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-sm font-semibold text-slate-900">
             Cloud Firestore Clinic Database
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Sample patients, appointments, check-ins, and settings are persisted in Cloud
-            Firestore under Clinic ID <span className="font-mono text-slate-700">{clinicId}</span>.
+            Patients, appointments, check-ins, and settings are isolated in Cloud Firestore
+            under Clinic ID <span className="font-mono text-slate-700">{clinicId}</span>.
           </p>
         </div>
-        {isClinicOwner && (
-          <button
-            type="button"
-            onClick={onRequestResetDemoData}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Restore Sample Data</span>
-          </button>
-        )}
       </div>
 
       {isClinicOwner && (

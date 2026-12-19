@@ -250,7 +250,7 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Select Sample Patient
+                  Select Patient
                 </label>
                 <select
                   value={selectedPatientId}

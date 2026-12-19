@@ -88,7 +88,9 @@ async function withTestServer(
         if (token === 'unverified-clinician-token-123456') {
           return { uid: 'clinician-uid-2', email_verified: false };
         }
-        throw new Error('Invalid token');
+        throw Object.assign(new Error('Invalid token'), {
+          code: 'auth/invalid-id-token',
+        });
       }),
     limiters: options.limiters,
   });
