@@ -40,6 +40,8 @@ export interface PatientProfileViewProps {
   appointments: Appointment[];
   checkIns: CheckInSubmission[];
   activities?: ActivityItem[];
+  activitiesTruncated?: boolean;
+  membersTruncated?: boolean;
   clinicTimezone?: string;
   todayIso?: string;
   canManageLifecycle?: boolean;
@@ -76,6 +78,8 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
   appointments,
   checkIns,
   activities = [],
+  activitiesTruncated = false,
+  membersTruncated = false,
   clinicTimezone,
   todayIso,
   canManageLifecycle = false,
@@ -345,6 +349,16 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
             </span>
           </div>
         </div>
+
+        {membersTruncated && (
+          <div
+            role="status"
+            className="bg-amber-50/70 border border-amber-200 rounded-lg px-4 py-2.5 text-xs text-amber-900"
+          >
+            Member directory exceeds 100 loaded records. Staff actor names shown on consent,
+            archive, and appointment entries may fall back to member IDs.
+          </div>
+        )}
 
         {archived && (
           <div className="bg-amber-50/70 border border-amber-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
@@ -843,11 +857,22 @@ export const PatientProfileView: React.FC<PatientProfileViewProps> = ({
 
           {/* Follow-Up Timeline */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200">
-              <h3 className="text-sm font-semibold text-slate-900">Follow-Up Timeline</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Chronological care coordination log
-              </p>
+            <div className="px-5 py-4 border-b border-slate-200 space-y-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Follow-Up Timeline</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Chronological care coordination log
+                </p>
+              </div>
+              {activitiesTruncated && (
+                <div
+                  role="status"
+                  className="px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg"
+                >
+                  Only the first 50 clinic activity records are loaded in the live window; older
+                  activity log entries may not appear in this timeline.
+                </div>
+              )}
             </div>
             <div className="p-5 space-y-4">
               {timelineEvents.map((ev, index) => (

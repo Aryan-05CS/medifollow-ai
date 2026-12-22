@@ -3119,6 +3119,119 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       })
     );
   });
+
+  it('22. Phase 10A Appointment Deletion Security: allows owner to delete completed appointments, blocks non-owners/inactive/cross-clinic/unauth, and preserves non-completed deletion for active staff', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const ctxB = await seedClinicWithOwner(USER_B_UID, 'beta@example.org', CLINIC_B);
+    const dbA = ctxA.firestore();
+    const dbB = ctxB.firestore();
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+    const REVOKED_STAFF_UID = 'uid-staff-revoked-10a';
+
+    // Seed active staff member and revoked (inactive) member in Clinic A
+    await assertSucceeds(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'members', STAFF_A_UID), {
+        uid: STAFF_A_UID,
+        clinicId: CLINIC_A,
+        email: 'staff@example.org',
+        displayName: 'Active Staff Member',
+        role: 'staff',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(dbA, 'clinics', CLINIC_A, 'members', REVOKED_STAFF_UID), {
+        uid: REVOKED_STAFF_UID,
+        clinicId: CLINIC_A,
+        email: 'revoked-staff@example.org',
+        displayName: 'Revoked Staff Member',
+        role: 'staff',
+        status: 'revoked',
+        joinedAt: serverTimestamp(),
+        invitedByUid: USER_A_UID,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const activeStaffDb = testEnv
+      .authenticatedContext(STAFF_A_UID, {
+        email: 'staff@example.org',
+        email_verified: true,
+      })
+      .firestore();
+    const revokedStaffDb = testEnv
+      .authenticatedContext(REVOKED_STAFF_UID, {
+        email: 'revoked-staff@example.org',
+        email_verified: true,
+      })
+      .firestore();
+
+    // Seed patient and two appointments (one Scheduled, one Completed)
+    await assertSucceeds(
+      setDoc(
+        doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-10A-PAT'),
+        buildPatientPayload(CLINIC_A, 'MF-10A-PAT', USER_A_UID)
+      )
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(dbA, 'clinics', CLINIC_A, 'appointments', 'APT-10A-SCHED'),
+        buildAppointmentPayload(CLINIC_A, 'APT-10A-SCHED', 'MF-10A-PAT', USER_A_UID)
+      )
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(dbA, 'clinics', CLINIC_A, 'appointments', 'APT-10A-DONE'),
+        {
+          ...buildAppointmentPayload(CLINIC_A, 'APT-10A-DONE', 'MF-10A-PAT', USER_A_UID),
+          status: 'Completed',
+          completedByUid: USER_A_UID,
+        }
+      )
+    );
+
+    // 6. Unauthenticated user cannot delete either appointment
+    await assertFails(
+      deleteDoc(doc(unauthDb, 'clinics', CLINIC_A, 'appointments', 'APT-10A-SCHED'))
+    );
+    await assertFails(
+      deleteDoc(doc(unauthDb, 'clinics', CLINIC_A, 'appointments', 'APT-10A-DONE'))
+    );
+
+    // 5. Member of another clinic cannot delete either appointment
+    await assertFails(
+      deleteDoc(doc(dbB, 'clinics', CLINIC_A, 'appointments', 'APT-10A-SCHED'))
+    );
+    await assertFails(
+      deleteDoc(doc(dbB, 'clinics', CLINIC_A, 'appointments', 'APT-10A-DONE'))
+    );
+
+    // 4. Inactive (revoked) clinic member cannot delete either appointment
+    await assertFails(
+      deleteDoc(doc(revokedStaffDb, 'clinics', CLINIC_A, 'appointments', 'APT-10A-SCHED'))
+    );
+    await assertFails(
+      deleteDoc(doc(revokedStaffDb, 'clinics', CLINIC_A, 'appointments', 'APT-10A-DONE'))
+    );
+
+    // 2. Active staff member cannot delete a Completed appointment
+    await assertFails(
+      deleteDoc(doc(activeStaffDb, 'clinics', CLINIC_A, 'appointments', 'APT-10A-DONE'))
+    );
+
+    // 3. Active staff member retains permitted deletion for a non-completed appointment
+    await assertSucceeds(
+      deleteDoc(doc(activeStaffDb, 'clinics', CLINIC_A, 'appointments', 'APT-10A-SCHED'))
+    );
+
+    // 1. Clinic owner can delete a Completed appointment
+    await assertSucceeds(
+      deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'appointments', 'APT-10A-DONE'))
+    );
+  });
 });
 
 

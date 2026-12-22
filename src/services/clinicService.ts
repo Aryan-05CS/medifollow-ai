@@ -26,11 +26,18 @@ import {
   ClinicSettings,
   FollowUpStatus,
   Patient,
+  PortalInvitation,
+  StaffRole,
+  ClinicMemberStatus,
 } from '../types';
 import {
   DEFAULT_PATIENT_PAGE_SIZE,
   type PatientPageResult,
 } from '../utils/patientPagination';
+import {
+  clampPageSize,
+  type CursorPageResult,
+} from '../utils/collectionPagination';
 import { createEmptyClinicSettings } from '../utils/clinicDefaults';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
@@ -1032,3 +1039,138 @@ export async function updateClinicSettingsDoc(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export type CollectionFirestoreCursor = QueryDocumentSnapshot<DocumentData>;
+
+async function fetchClinicSubcollectionPage<TItem extends { id: string }>(params: {
+  clinicId: string;
+  subcollection: 'appointments' | 'checkIns' | 'portalInvitations' | 'activities' | 'members';
+  pageSize?: number;
+  cursor?: CollectionFirestoreCursor | null;
+  statusFilter?: string;
+  mapDoc?: (snap: QueryDocumentSnapshot<DocumentData>) => TItem;
+}): Promise<CursorPageResult<TItem, CollectionFirestoreCursor>> {
+  const path = `clinics/${params.clinicId}/${params.subcollection}`;
+  const pageSize = clampPageSize(params.pageSize);
+  // Multi-equality clinicId + status paired with __name__ cursor ordering avoids requiring
+  // secondary-field range composite indexes. Any display sorting by date/label stays page-local.
+  const constraints: QueryConstraint[] = [
+    where('clinicId', '==', params.clinicId),
+  ];
+  if (params.statusFilter) {
+    constraints.push(where('status', '==', params.statusFilter));
+  }
+  constraints.push(orderBy(documentId()));
+  if (params.cursor) {
+    constraints.push(startAfter(params.cursor));
+  }
+  constraints.push(limit(pageSize + 1));
+
+  try {
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const items = pageDocs.map((d) =>
+      params.mapDoc ? params.mapDoc(d) : ({ ...(d.data() as TItem), id: (d.data() as { id?: string }).id || d.id })
+    );
+    const nextCursor =
+      hasMore && pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+    return {
+      items,
+      hasMore,
+      nextCursor,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAppointmentsPage(params: {
+  clinicId: string;
+  pageSize?: number;
+  cursor?: CollectionFirestoreCursor | null;
+  status?: Appointment['status'];
+}): Promise<CursorPageResult<Appointment, CollectionFirestoreCursor>> {
+  return fetchClinicSubcollectionPage<Appointment>({
+    ...params,
+    subcollection: 'appointments',
+    statusFilter: params.status,
+  });
+}
+
+export async function fetchCheckInsPage(params: {
+  clinicId: string;
+  pageSize?: number;
+  cursor?: CollectionFirestoreCursor | null;
+}): Promise<CursorPageResult<CheckInSubmission, CollectionFirestoreCursor>> {
+  return fetchClinicSubcollectionPage<CheckInSubmission>({
+    ...params,
+    subcollection: 'checkIns',
+  });
+}
+
+export async function fetchPortalInvitationsPage(params: {
+  clinicId: string;
+  pageSize?: number;
+  cursor?: CollectionFirestoreCursor | null;
+  status?: 'Created' | 'Submitted' | 'Revoked';
+}): Promise<CursorPageResult<PortalInvitation, CollectionFirestoreCursor>> {
+  return fetchClinicSubcollectionPage<PortalInvitation>({
+    ...params,
+    subcollection: 'portalInvitations',
+    statusFilter: params.status,
+  });
+}
+
+export async function fetchActivitiesPage(params: {
+  clinicId: string;
+  pageSize?: number;
+  cursor?: CollectionFirestoreCursor | null;
+}): Promise<CursorPageResult<ActivityItem, CollectionFirestoreCursor>> {
+  return fetchClinicSubcollectionPage<ActivityItem>({
+    ...params,
+    subcollection: 'activities',
+  });
+}
+
+export interface ClinicMemberDirectoryItem {
+  id: string;
+  uid: string;
+  clinicId: string;
+  displayName: string;
+  email: string;
+  role: StaffRole;
+  status: ClinicMemberStatus;
+}
+
+export async function fetchClinicMembersPage(params: {
+  clinicId: string;
+  pageSize?: number;
+  cursor?: CollectionFirestoreCursor | null;
+}): Promise<CursorPageResult<ClinicMemberDirectoryItem, CollectionFirestoreCursor>> {
+  return fetchClinicSubcollectionPage<ClinicMemberDirectoryItem>({
+    ...params,
+    subcollection: 'members',
+    mapDoc: (d) => {
+      const data = d.data() as {
+        uid?: string;
+        clinicId?: string;
+        displayName?: string;
+        email?: string;
+        role?: StaffRole;
+        status?: ClinicMemberStatus;
+      };
+      const uid = typeof data.uid === 'string' && data.uid ? data.uid : d.id;
+      return {
+        id: uid,
+        uid,
+        clinicId: typeof data.clinicId === 'string' ? data.clinicId : params.clinicId,
+        displayName: typeof data.displayName === 'string' ? data.displayName : '',
+        email: typeof data.email === 'string' ? data.email : '',
+        role: data.role === 'staff' ? 'staff' : 'clinician',
+        status: data.status === 'active' ? 'active' : 'revoked',
+      };
+    },
+  });
+}
+

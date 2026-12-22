@@ -10,7 +10,9 @@ export type ModuleId =
   | 'reports'
   | 'team'
   | 'settings'
-  | 'reminder-delivery';
+  | 'reminder-delivery'
+  | 'google-calendar'
+  | 'google-contacts';
 
 export type StaffRole = 'clinician' | 'staff';
 

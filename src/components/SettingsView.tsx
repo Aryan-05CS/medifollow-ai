@@ -20,7 +20,6 @@ interface SettingsViewProps {
   isClinicOwner?: boolean;
   settings: ClinicSettings;
   onUpdateSettings: (updated: ClinicSettings) => Promise<boolean> | boolean | void;
-  onRequestResetDemoData?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({

@@ -144,12 +144,24 @@ export async function requestRevokePortalInvitation(params: {
   return parseJsonResponse<{ invitationId: string; status: 'Revoked' }>(res);
 }
 
-export async function fetchPendingPortalSubmissions(
-  clinicId: string
-): Promise<PortalSubmission[]> {
+export interface PendingPortalSubmissionsPageResponse {
+  submissions: PortalSubmission[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  truncated: boolean;
+}
+
+export async function fetchPendingPortalSubmissionsPage(
+  clinicId: string,
+  params?: { cursor?: string | null; limit?: number }
+): Promise<PendingPortalSubmissionsPageResponse> {
   const idToken = await getRequiredIdToken();
+  const extraParams = new URLSearchParams();
+  if (params?.cursor) extraParams.set('cursor', params.cursor);
+  if (params?.limit) extraParams.set('limit', String(params.limit));
+  const extraQuery = extraParams.toString();
   const res = await safeFetch(
-    `/api/portal/submissions/pending?clinicId=${encodeURIComponent(clinicId)}`,
+    `/api/portal/submissions/pending?clinicId=${encodeURIComponent(clinicId)}${extraQuery ? `&${extraQuery}` : ''}`,
     {
       method: 'GET',
       headers: {
@@ -157,8 +169,25 @@ export async function fetchPendingPortalSubmissions(
       },
     }
   );
-  const payload = await parseJsonResponse<{ submissions?: PortalSubmission[] }>(res);
-  return Array.isArray(payload.submissions) ? payload.submissions : [];
+  const payload = await parseJsonResponse<{
+    submissions?: PortalSubmission[];
+    hasMore?: boolean;
+    nextCursor?: string | null;
+    truncated?: boolean;
+  }>(res);
+  return {
+    submissions: Array.isArray(payload.submissions) ? payload.submissions : [],
+    hasMore: Boolean(payload.hasMore),
+    nextCursor: typeof payload.nextCursor === 'string' ? payload.nextCursor : null,
+    truncated: Boolean(payload.truncated ?? payload.hasMore),
+  };
+}
+
+export async function fetchPendingPortalSubmissions(
+  clinicId: string
+): Promise<PortalSubmission[]> {
+  const page = await fetchPendingPortalSubmissionsPage(clinicId);
+  return page.submissions;
 }
 
 export async function requestImportPortalSubmission(params: {

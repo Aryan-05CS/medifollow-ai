@@ -28,6 +28,7 @@ export interface PatientManagementViewProps {
   canManageLifecycle?: boolean;
   currentUid?: string | null;
   memberDirectory?: Record<string, { displayName?: string; email?: string }>;
+  membersTruncated?: boolean;
   hasMorePatients?: boolean;
   patientsLoading?: boolean;
   patientsLoadingMore?: boolean;
@@ -50,6 +51,7 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
   canManageLifecycle = false,
   currentUid = null,
   memberDirectory,
+  membersTruncated = false,
   hasMorePatients = false,
   patientsLoading = false,
   patientsLoadingMore = false,
@@ -259,6 +261,16 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
             Click a patient row to view profile, or use action buttons
           </span>
         </div>
+
+        {membersTruncated && (
+          <div
+            role="status"
+            className="mx-5 mt-3 px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg"
+          >
+            More than 100 clinic members exist — archive actor names reflect the first 100 loaded
+            directory entries.
+          </div>
+        )}
 
         {patientsLoading && patients.length === 0 ? (
           <div className="divide-y divide-slate-100" aria-busy="true" aria-label="Loading patients">

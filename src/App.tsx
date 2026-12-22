@@ -5,8 +5,10 @@ import {
   BarChart3,
   BellRing,
   CalendarClock,
+  CalendarDays,
   CheckCircle2,
   ClipboardCheck,
+  ContactRound,
   Inbox,
   Info,
   LayoutDashboard,
@@ -42,8 +44,15 @@ import {
   StaffDoctor,
 } from './types';
 import { createEmptyClinicSettings, getDisplayInitials } from './utils/clinicDefaults';
-import { OperationType, auth, db, handleFirestoreError } from './firebase';
 import {
+  OperationType,
+  auth,
+  clearWorkspaceAccessToken,
+  db,
+  handleFirestoreError,
+} from './firebase';
+import {
+  CollectionFirestoreCursor,
   PatientFirestoreCursor,
   UserClinicProfile,
   archivePatientDoc,
@@ -54,9 +63,12 @@ import {
   createPatientDoc,
   deleteAppointmentDoc,
   deletePatientCascadeDoc,
+  fetchAppointmentsPage,
+  fetchCheckInsPage,
   fetchClinicWorkspaceContext,
   fetchPatientById,
   fetchPatientsPage,
+  fetchPortalInvitationsPage,
   fetchUserClinicProfile,
   markCheckInReviewedDoc,
   restorePatientDoc,
@@ -67,6 +79,7 @@ import {
   updatePatientNotesAndStatusDoc,
   updatePatientReminderConsentDoc,
 } from './services/clinicService';
+import { clampListenerSlice } from './utils/collectionPagination';
 import {
   isReminderSentAllowedForStatus,
   validateAppointmentInput,
@@ -116,6 +129,8 @@ import { FollowUpTrackingView, type TrackingFilter } from './components/FollowUp
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { ReminderDeliveryView } from './components/ReminderDeliveryView';
+import { GoogleCalendarView } from './components/GoogleCalendarView';
+import { GoogleContactsView } from './components/GoogleContactsView';
 import { AddPatientModal } from './components/AddPatientModal';
 import { EditAppointmentModal } from './components/EditAppointmentModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -148,6 +163,8 @@ const NAV_ITEMS: Array<{
   { id: 'tracking', label: 'Follow-Up Tracking', icon: ListChecks },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'reminder-delivery', label: 'Reminder Delivery', icon: BellRing },
+  { id: 'google-calendar', label: 'Google Calendar', icon: CalendarDays },
+  { id: 'google-contacts', label: 'Google Contacts', icon: ContactRound },
   { id: 'team', label: 'Team & Access', icon: UserCog },
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
@@ -165,6 +182,8 @@ const MODULE_DESCRIPTIONS: Record<ModuleId, string> = {
   team: 'Clinic owner team directory, email-bound staff invitations, role controls, and access status',
   settings: 'Clinic profile, physician identity, alert preferences, and questionnaire setup',
   'reminder-delivery': 'Monitor external reminder delivery history, attempt logs, and execute safe retries',
+  'google-calendar': 'View, create, edit, and delete Google Calendar events with confirmation',
+  'google-contacts': 'Search and manage Google Contacts, Other Contacts, and organization directory',
 };
 
 interface FeedbackBanner {
@@ -229,9 +248,14 @@ export default function App() {
   >(() => createInitialPatientPaginationState());
   const patients = patientPagination.patients;
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [appointmentsTruncated, setAppointmentsTruncated] = useState(false);
   const [checkIns, setCheckIns] = useState<CheckInSubmission[]>([]);
+  const [checkInsTruncated, setCheckInsTruncated] = useState(false);
   const [portalInvitations, setPortalInvitations] = useState<PortalInvitation[]>([]);
+  const [invitationsTruncated, setInvitationsTruncated] = useState(false);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
+  const [activitiesTruncated, setActivitiesTruncated] = useState(false);
+  const [membersTruncated, setMembersTruncated] = useState(false);
   const [settings, setSettings] = useState<ClinicSettings>(() => createEmptyClinicSettings());
 
   const [selectedPatientId, setSelectedPatientId] = useState<string>('');
@@ -255,15 +279,21 @@ export default function App() {
   const [avatarFailed, setAvatarFailed] = useState(false);
 
   const resetWorkspaceState = () => {
+    clearWorkspaceAccessToken();
     setUserProfile(null);
     setClinicOwnerUid('');
     setCurrentMemberStatus(null);
     setMemberDirectory({});
     setPatientPagination(createInitialPatientPaginationState());
     setAppointments([]);
+    setAppointmentsTruncated(false);
     setCheckIns([]);
+    setCheckInsTruncated(false);
     setPortalInvitations([]);
+    setInvitationsTruncated(false);
     setActivities([]);
+    setActivitiesTruncated(false);
+    setMembersTruncated(false);
     setSettings(createEmptyClinicSettings());
     setSelectedPatientId('');
     setSchedulerPreselectPatientId(null);
@@ -475,13 +505,16 @@ export default function App() {
       query(
         collection(db, appointmentsPath),
         where('clinicId', '==', activeClinicId),
-        limit(100)
+        limit(101)
       ),
       (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as Appointment)
-          .sort((a, b) => a.date.localeCompare(b.date));
+        const sliced = clampListenerSlice(
+          snap.docs.map((d) => d.data() as Appointment),
+          100
+        );
+        const list = sliced.items.sort((a, b) => a.date.localeCompare(b.date));
         setAppointments(list);
+        setAppointmentsTruncated(sliced.truncated);
         markLoaded('appointments');
       },
       (error) => handleListenerFailure(error, appointmentsPath)
@@ -492,13 +525,16 @@ export default function App() {
       query(
         collection(db, checkInsPath),
         where('clinicId', '==', activeClinicId),
-        limit(100)
+        limit(101)
       ),
       (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as CheckInSubmission)
-          .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+        const sliced = clampListenerSlice(
+          snap.docs.map((d) => d.data() as CheckInSubmission),
+          100
+        );
+        const list = sliced.items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
         setCheckIns(list);
+        setCheckInsTruncated(sliced.truncated);
         markLoaded('checkIns');
       },
       (error) => handleListenerFailure(error, checkInsPath)
@@ -509,13 +545,18 @@ export default function App() {
       query(
         collection(db, invitationsPath),
         where('clinicId', '==', activeClinicId),
-        limit(100)
+        limit(101)
       ),
       (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as PortalInvitation)
-          .sort((a, b) => (b.createdAtLabel || '').localeCompare(a.createdAtLabel || ''));
+        const sliced = clampListenerSlice(
+          snap.docs.map((d) => d.data() as PortalInvitation),
+          100
+        );
+        const list = sliced.items.sort((a, b) =>
+          (b.createdAtLabel || '').localeCompare(a.createdAtLabel || '')
+        );
         setPortalInvitations(list);
+        setInvitationsTruncated(sliced.truncated);
         markLoaded('portalInvitations');
       },
       (error) => handleListenerFailure(error, invitationsPath)
@@ -526,13 +567,16 @@ export default function App() {
       query(
         collection(db, activitiesPath),
         where('clinicId', '==', activeClinicId),
-        limit(50)
+        limit(51)
       ),
       (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as ActivityItem)
-          .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+        const sliced = clampListenerSlice(
+          snap.docs.map((d) => d.data() as ActivityItem),
+          50
+        );
+        const list = sliced.items.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
         setActivities(list);
+        setActivitiesTruncated(sliced.truncated);
         markLoaded('activities');
       },
       (error) => handleListenerFailure(error, activitiesPath)
@@ -557,14 +601,16 @@ export default function App() {
       query(
         collection(db, membersDirectoryPath),
         where('clinicId', '==', activeClinicId),
-        limit(100)
+        limit(101)
       ),
       (snap) => {
+        const sliced = clampListenerSlice(snap.docs, 100);
+        setMembersTruncated(sliced.truncated);
         const nextMap: Record<
           string,
           { displayName: string; email: string; role: StaffRole; status: ClinicMemberStatus }
         > = {};
-        snap.docs.forEach((d) => {
+        sliced.items.forEach((d) => {
           const data = d.data() as {
             uid?: string;
             displayName?: string;
@@ -817,6 +863,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    clearWorkspaceAccessToken();
     resetWorkspaceState();
     await signOut(auth);
   };
@@ -880,7 +927,7 @@ export default function App() {
             author: authenticatedActorLabel,
             createdAt: clinicTodayIso,
             category: 'Administrative',
-            text: 'Sample patient registered in Cloud Firestore prototype.',
+            text: 'Patient registered in clinic workspace.',
           },
         ],
       };
@@ -1356,7 +1403,7 @@ export default function App() {
     if (!firebaseUser || !activeClinicId) return;
     const actorUid = firebaseUser.uid;
     setConfirmState({
-      title: 'Delete Sample Appointment',
+      title: 'Delete Appointment',
       message: `Delete the ${appointment.type} appointment for ${appointment.patientName} on ${appointment.date} at ${appointment.time} from Cloud Firestore?`,
       confirmLabel: 'Delete Appointment',
       onConfirm: async () => {
@@ -1764,7 +1811,7 @@ export default function App() {
         activity
       );
       await refreshPatientsAfterMutation(patient.id);
-      showFeedback('success', `Saved sample check-in for ${patient.name} to Firestore.`);
+      showFeedback('success', `Saved check-in for ${patient.name} to Firestore.`);
     } catch (err) {
       showFeedback(
         'error',
@@ -2382,6 +2429,10 @@ export default function App() {
                   activities={activities}
                   clinicTimezone={resolvedClinicTimezone}
                   todayIso={clinicTodayIso}
+                  patientsTruncated={patientPagination.hasMore}
+                  appointmentsTruncated={appointmentsTruncated}
+                  checkInsTruncated={checkInsTruncated}
+                  activitiesTruncated={activitiesTruncated}
                   onNavigate={handleNavigate}
                   onSelectPatient={handleSelectPatient}
                   onOpenAddPatient={handleOpenAddPatient}
@@ -2396,6 +2447,7 @@ export default function App() {
                   canManageLifecycle={canManagePatientLifecycle}
                   currentUid={firebaseUser.uid}
                   memberDirectory={memberDirectory}
+                  membersTruncated={membersTruncated}
                   hasMorePatients={patientPagination.hasMore}
                   patientsLoading={
                     patientPagination.loadingInitial || patientPagination.refreshing
@@ -2423,6 +2475,8 @@ export default function App() {
                     appointments={appointments}
                     checkIns={checkIns}
                     activities={activities}
+                    activitiesTruncated={activitiesTruncated}
+                    membersTruncated={membersTruncated}
                     clinicTimezone={resolvedClinicTimezone}
                     todayIso={clinicTodayIso}
                     canManageLifecycle={canManagePatientLifecycle}
@@ -2473,6 +2527,16 @@ export default function App() {
                   reminderLeadTimes={settings.reminderLeadTimes}
                   upcomingRemindersEnabled={settings.notifications.upcomingReminders}
                   dispatchingAppointmentId={dispatchingReminderApptId}
+                  clinicId={userProfile.clinicId}
+                  appointmentsTruncated={appointmentsTruncated}
+                  loadAppointmentsPage={({ cursor, pageSize, status }) =>
+                    fetchAppointmentsPage({
+                      clinicId: userProfile.clinicId,
+                      cursor: cursor as CollectionFirestoreCursor | null,
+                      pageSize,
+                      status,
+                    })
+                  }
                   onDispatchMockReminder={handleDispatchMockReminder}
                   onCreateAppointment={handleCreateAppointment}
                   onUpdateReminder={handleUpdateReminder}
@@ -2489,6 +2553,15 @@ export default function App() {
                   checkIns={checkIns}
                   questions={settings.questionnaire}
                   clinicName={settings.clinicName}
+                  clinicId={userProfile.clinicId}
+                  checkInsTruncated={checkInsTruncated}
+                  loadCheckInsPage={({ cursor, pageSize }) =>
+                    fetchCheckInsPage({
+                      clinicId: userProfile.clinicId,
+                      cursor: cursor as CollectionFirestoreCursor | null,
+                      pageSize,
+                    })
+                  }
                   onSubmitCheckIn={handleSubmitCheckIn}
                   onMarkReviewed={handleMarkCheckInReviewed}
                   onSelectPatient={handleSelectPatient}
@@ -2503,6 +2576,15 @@ export default function App() {
                   appointments={appointments}
                   invitations={portalInvitations}
                   checkIns={checkIns}
+                  invitationsTruncated={invitationsTruncated}
+                  loadInvitationsPage={({ cursor, pageSize, status }) =>
+                    fetchPortalInvitationsPage({
+                      clinicId: userProfile.clinicId,
+                      cursor: cursor as CollectionFirestoreCursor | null,
+                      pageSize,
+                      status,
+                    })
+                  }
                   onCreateInvitation={handleCreatePortalInvitation}
                   onRevokeInvitation={handleRevokePortalInvitation}
                   onMarkReviewed={handleMarkCheckInReviewed}
@@ -2565,6 +2647,9 @@ export default function App() {
                   doctors={activeClinicDoctors}
                   clinicTimezone={resolvedClinicTimezone}
                   todayIso={clinicTodayIso}
+                  patientsTruncated={patientPagination.hasMore}
+                  appointmentsTruncated={appointmentsTruncated}
+                  checkInsTruncated={checkInsTruncated}
                 />
               )}
 
@@ -2580,6 +2665,22 @@ export default function App() {
               {activeModule === 'reminder-delivery' && (
                 <ReminderDeliveryView
                   clinicId={userProfile.clinicId}
+                />
+              )}
+
+              {activeModule === 'google-calendar' && (
+                <GoogleCalendarView
+                  appointments={appointments}
+                  clinicTimezone={resolvedClinicTimezone}
+                  clinicLocation={settings.clinicLocation}
+                  todayIso={clinicTodayIso}
+                  onActionFeedback={showFeedback}
+                />
+              )}
+
+              {activeModule === 'google-contacts' && (
+                <GoogleContactsView
+                  onActionFeedback={showFeedback}
                 />
               )}
 

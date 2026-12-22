@@ -13,7 +13,7 @@ import {
   hashPortalToken,
   importPortalSubmission,
   isValidRawTokenFormat,
-  listPendingPortalSubmissions,
+  listPendingPortalSubmissionsPage,
   resolvePortalSession,
   revokePortalInvitation,
   submitPortalCheckIn,
@@ -476,12 +476,18 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
 
     try {
       const clinicId = typeof req.query.clinicId === 'string' ? req.query.clinicId : '';
-      const submissions = await listPendingPortalSubmissions(restClient, {
+      const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+      const rawLimit = typeof req.query.limit === 'string' ? req.query.limit : undefined;
+      const pageSize =
+        rawLimit !== undefined && rawLimit !== '' ? Number(rawLimit) : undefined;
+      const page = await listPendingPortalSubmissionsPage(restClient, {
         clinicId,
         uid: caller.uid,
         idToken: caller.idToken,
+        ...(cursor !== undefined ? { cursor } : {}),
+        ...(pageSize !== undefined ? { pageSize } : {}),
       });
-      return res.json({ submissions });
+      return res.json(page);
     } catch (err) {
       return handlePortalRouteError(res, err);
     }
@@ -647,10 +653,30 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
 
     try {
       const clinicId = typeof req.query.clinicId === 'string' ? req.query.clinicId : '';
+      const membersCursor =
+        typeof req.query.membersCursor === 'string' ? req.query.membersCursor : undefined;
+      const invitationsCursor =
+        typeof req.query.invitationsCursor === 'string' ? req.query.invitationsCursor : undefined;
+      const rawMembersLimit =
+        typeof req.query.membersLimit === 'string' ? req.query.membersLimit : undefined;
+      const rawInvitationsLimit =
+        typeof req.query.invitationsLimit === 'string' ? req.query.invitationsLimit : undefined;
+      const membersLimit =
+        rawMembersLimit !== undefined && rawMembersLimit !== ''
+          ? Number(rawMembersLimit)
+          : undefined;
+      const invitationsLimit =
+        rawInvitationsLimit !== undefined && rawInvitationsLimit !== ''
+          ? Number(rawInvitationsLimit)
+          : undefined;
       const overview = await listTeamOverview(restClient, {
         clinicId,
         uid: caller.uid,
         idToken: caller.idToken,
+        ...(membersCursor !== undefined ? { membersCursor } : {}),
+        ...(membersLimit !== undefined ? { membersLimit } : {}),
+        ...(invitationsCursor !== undefined ? { invitationsCursor } : {}),
+        ...(invitationsLimit !== undefined ? { invitationsLimit } : {}),
       });
       return res.json(overview);
     } catch (err) {

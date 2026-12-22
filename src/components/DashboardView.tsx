@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   CalendarCheck2,
   CheckCircle2,
@@ -38,6 +39,10 @@ interface DashboardViewProps {
   activities: ActivityItem[];
   clinicTimezone?: string;
   todayIso?: string;
+  patientsTruncated?: boolean;
+  appointmentsTruncated?: boolean;
+  checkInsTruncated?: boolean;
+  activitiesTruncated?: boolean;
   onNavigate: (module: ModuleId, filter?: TrackingFilter) => void;
   onSelectPatient: (patientId: string) => void;
   onOpenAddPatient: () => void;
@@ -52,6 +57,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   activities,
   clinicTimezone,
   todayIso,
+  patientsTruncated = false,
+  appointmentsTruncated = false,
+  checkInsTruncated = false,
+  activitiesTruncated = false,
   onNavigate,
   onSelectPatient,
   onOpenAddPatient,
@@ -151,8 +160,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
   ];
 
+  const truncatedSources = [
+    patientsTruncated ? 'patients' : null,
+    appointmentsTruncated ? 'appointments' : null,
+    checkInsTruncated ? 'check-ins' : null,
+  ].filter(Boolean) as string[];
+
   return (
     <div className="space-y-6">
+      {truncatedSources.length > 0 && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 px-4 py-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="leading-relaxed">
+            <span className="font-semibold">Partial totals shown:</span> More{' '}
+            {truncatedSources.join(', ')} exist in Firestore than are currently loaded in the
+            live dashboard window. Use the corresponding list view&apos;s Previous / Next
+            pagination controls (or Load More Patients) to browse all records.
+          </p>
+        </div>
+      )}
+
       {/* KPI Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {kpis.map((kpi) => {
@@ -520,11 +550,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         {/* Recent Activity Feed */}
         <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-base font-semibold text-slate-900">Recent Clinic Activity</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Live log of scheduling, check-ins, and coordination updates
-            </p>
+          <div className="px-5 py-4 border-b border-slate-200 space-y-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Recent Clinic Activity</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Live log of scheduling, check-ins, and coordination updates
+              </p>
+            </div>
+            {activitiesTruncated && (
+              <div
+                role="status"
+                className="flex items-start gap-2 px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg"
+              >
+                <AlertTriangle
+                  className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <span>
+                  Only the first 50 activity records are loaded in the live window; showing up to
+                  8 entries here.
+                </span>
+              </div>
+            )}
           </div>
           <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
             {activities.length === 0 ? (

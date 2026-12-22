@@ -25,6 +25,19 @@ export interface TeamOverviewResponse {
   isClinicOwner: boolean;
   members: ClinicMember[];
   invitations: TeamInvitationItem[];
+  membersHasMore?: boolean;
+  membersNextCursor?: string | null;
+  membersTruncated?: boolean;
+  invitationsHasMore?: boolean;
+  invitationsNextCursor?: string | null;
+  invitationsTruncated?: boolean;
+}
+
+export interface TeamOverviewPaginationParams {
+  membersCursor?: string | null;
+  membersLimit?: number;
+  invitationsCursor?: string | null;
+  invitationsLimit?: number;
 }
 
 export interface CreateStaffInvitationResponse {
@@ -98,17 +111,24 @@ async function getRequiredIdToken(): Promise<string> {
   return user.getIdToken();
 }
 
-export async function fetchTeamOverview(clinicId: string): Promise<TeamOverviewResponse> {
+export async function fetchTeamOverview(
+  clinicId: string,
+  pagination?: TeamOverviewPaginationParams
+): Promise<TeamOverviewResponse> {
   const idToken = await getRequiredIdToken();
-  const res = await safeFetch(
-    `/api/team/overview?clinicId=${encodeURIComponent(clinicId)}`,
-    {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-    }
-  );
+  const params = new URLSearchParams({ clinicId });
+  if (pagination?.membersCursor) params.set('membersCursor', pagination.membersCursor);
+  if (pagination?.membersLimit) params.set('membersLimit', String(pagination.membersLimit));
+  if (pagination?.invitationsCursor) params.set('invitationsCursor', pagination.invitationsCursor);
+  if (pagination?.invitationsLimit) {
+    params.set('invitationsLimit', String(pagination.invitationsLimit));
+  }
+  const res = await safeFetch(`/api/team/overview?${params.toString()}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
   return parseJsonResponse<TeamOverviewResponse>(res);
 }
 

@@ -7,9 +7,12 @@ import type {
 } from '../src/types.ts';
 import { clampStr } from '../src/utils/sanitization.ts';
 import {
+  asFirestoreReference,
   asFirestoreTimestamp,
   FirestoreRestError,
+  type DecodedFirestoreDocument,
   type FirestoreRestClient,
+  type FirestoreRunQueryFilter,
 } from './firestoreRest.ts';
 import {
   PortalServiceError,
@@ -22,6 +25,93 @@ import {
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_STAFF_ROLES = new Set<StaffRole>(['clinician', 'staff']);
+const DEFAULT_TEAM_PAGE_SIZE = 100;
+const MAX_TEAM_PAGE_SIZE = 100;
+const MAX_DUPLICATE_SCAN_PAGES = 10;
+
+function buildClinicSubdocRef(
+  rest: FirestoreRestClient,
+  clinicId: string,
+  subcollection: 'members' | 'staffInvitations',
+  docId: string
+): string {
+  return `projects/${rest.projectId}/databases/${rest.databaseId}/documents/clinics/${clinicId}/${subcollection}/${docId}`;
+}
+
+function clampTeamPageLimit(rawLimit: unknown): number {
+  if (rawLimit === undefined || rawLimit === null || rawLimit === '') {
+    return DEFAULT_TEAM_PAGE_SIZE;
+  }
+  const parsed = typeof rawLimit === 'number' ? rawLimit : Number(rawLimit);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+    throw new PortalServiceError(400, 'INVALID_LIMIT', 'Page limit must be a positive integer.');
+  }
+  return Math.min(parsed, MAX_TEAM_PAGE_SIZE);
+}
+
+function parseTeamCursor(rawCursor: unknown, label: string): string | null {
+  if (rawCursor === undefined || rawCursor === null || rawCursor === '') {
+    return null;
+  }
+  if (typeof rawCursor !== 'string' || !VALID_ID_REGEX.test(rawCursor)) {
+    throw new PortalServiceError(400, 'INVALID_CURSOR', `Invalid ${label} pagination cursor.`);
+  }
+  return rawCursor;
+}
+
+async function scanSubcollectionAll<T = Record<string, unknown>>(params: {
+  rest: FirestoreRestClient;
+  clinicId: string;
+  collectionId: 'members' | 'staffInvitations';
+  filters: FirestoreRunQueryFilter[];
+  idToken: string;
+  pageSize?: number;
+  maxPages?: number;
+}): Promise<Array<DecodedFirestoreDocument<T>>> {
+  const pageSize = params.pageSize ?? DEFAULT_TEAM_PAGE_SIZE;
+  const maxPages = params.maxPages ?? MAX_DUPLICATE_SCAN_PAGES;
+  const results: Array<DecodedFirestoreDocument<T>> = [];
+  let lastCursorId: string | null = null;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const startAfterCursor = lastCursorId
+      ? [asFirestoreReference(buildClinicSubdocRef(params.rest, params.clinicId, params.collectionId, lastCursorId))]
+      : undefined;
+    const docs: Array<DecodedFirestoreDocument<T>> = await params.rest.runQuery<T>({
+      parentPath: `clinics/${params.clinicId}`,
+      collectionId: params.collectionId,
+      filters: params.filters,
+      orderBy: [{ fieldPath: '__name__', direction: 'ASCENDING' }],
+      ...(startAfterCursor ? { startAfter: startAfterCursor } : {}),
+      limit: pageSize + 1,
+      idToken: params.idToken,
+    });
+
+    const hasMore: boolean = docs.length > pageSize;
+    const slice: Array<DecodedFirestoreDocument<T>> = hasMore ? docs.slice(0, pageSize) : docs;
+    results.push(...slice);
+
+    if (!hasMore) {
+      return results;
+    }
+
+    const lastDoc: DecodedFirestoreDocument<T> | undefined = slice[slice.length - 1];
+    if (!lastDoc || !VALID_ID_REGEX.test(lastDoc.id) || lastDoc.id === lastCursorId) {
+      throw new PortalServiceError(
+        503,
+        'SCAN_LIMIT_EXCEEDED',
+        `Unable to complete duplicate verification across ${params.collectionId}. Please try again.`
+      );
+    }
+    lastCursorId = lastDoc.id;
+  }
+
+  throw new PortalServiceError(
+    503,
+    'SCAN_LIMIT_EXCEEDED',
+    `Too many ${params.collectionId} records to safely verify uniqueness right now.`
+  );
+}
 
 export function normalizeEmailAddress(raw: unknown): string {
   return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -291,25 +381,26 @@ export async function createStaffInvitation(
   let pendingInvDocs;
   try {
     [memberDocs, pendingInvDocs] = await Promise.all([
-      rest.runQuery<Record<string, unknown>>({
-        parentPath: `clinics/${clinicId}`,
+      scanSubcollectionAll<Record<string, unknown>>({
+        rest,
+        clinicId,
         collectionId: 'members',
         filters: [{ fieldPath: 'clinicId', op: 'EQUAL', value: clinicId }],
-        limit: 100,
         idToken,
       }),
-      rest.runQuery<Record<string, unknown>>({
-        parentPath: `clinics/${clinicId}`,
+      scanSubcollectionAll<Record<string, unknown>>({
+        rest,
+        clinicId,
         collectionId: 'staffInvitations',
         filters: [
           { fieldPath: 'clinicId', op: 'EQUAL', value: clinicId },
           { fieldPath: 'status', op: 'EQUAL', value: 'Pending' },
         ],
-        limit: 100,
         idToken,
       }),
     ]);
   } catch (err) {
+    if (err instanceof PortalServiceError) throw err;
     mapStaffFirestoreError(err, 'clinician');
   }
 
@@ -448,16 +539,35 @@ export interface TeamOverviewOutput {
   isClinicOwner: boolean;
   members: ClinicMember[];
   invitations: TeamInvitationSummary[];
+  membersHasMore: boolean;
+  membersNextCursor: string | null;
+  membersTruncated: boolean;
+  invitationsHasMore: boolean;
+  invitationsNextCursor: string | null;
+  invitationsTruncated: boolean;
 }
 
 export async function listTeamOverview(
   rest: FirestoreRestClient,
-  params: { clinicId: string; uid: string; idToken: string; nowMs?: number }
+  params: {
+    clinicId: string;
+    uid: string;
+    idToken: string;
+    nowMs?: number;
+    membersLimit?: number;
+    membersCursor?: string | null;
+    invitationsLimit?: number;
+    invitationsCursor?: string | null;
+  }
 ): Promise<TeamOverviewOutput> {
   const nowMs = params.nowMs ?? Date.now();
   const idToken = assertNonEmptyIdToken(params.idToken);
   const clinicId = assertValidId(params.clinicId, 'INVALID_CLINIC_ID', 'clinic ID', 3, 64);
   const uid = assertValidId(params.uid, 'INVALID_UID', 'user ID', 1, 128);
+  const membersLimit = clampTeamPageLimit(params.membersLimit);
+  const membersCursorId = parseTeamCursor(params.membersCursor, 'members');
+  const invitationsLimit = clampTeamPageLimit(params.invitationsLimit);
+  const invitationsCursorId = parseTeamCursor(params.invitationsCursor, 'invitations');
 
   await assertActiveClinicMember(rest, clinicId, uid, idToken);
 
@@ -473,7 +583,17 @@ export async function listTeamOverview(
         parentPath: `clinics/${clinicId}`,
         collectionId: 'members',
         filters: [{ fieldPath: 'clinicId', op: 'EQUAL', value: clinicId }],
-        limit: 100,
+        orderBy: [{ fieldPath: '__name__', direction: 'ASCENDING' }],
+        ...(membersCursorId
+          ? {
+              startAfter: [
+                asFirestoreReference(
+                  buildClinicSubdocRef(rest, clinicId, 'members', membersCursorId)
+                ),
+              ],
+            }
+          : {}),
+        limit: membersLimit + 1,
         idToken,
       }),
     ]);
@@ -489,8 +609,16 @@ export async function listTeamOverview(
   const clinicName = clampStr(String(clinicDoc.data.clinicName || 'MediFollow Clinic'), 120);
   const isClinicOwner = Boolean(ownerUid && ownerUid === uid);
 
+  const membersHasMore = memberDocs.length > membersLimit;
+  const memberSlice = membersHasMore ? memberDocs.slice(0, membersLimit) : memberDocs;
+  const lastMemberDoc = memberSlice[memberSlice.length - 1];
+  const membersNextCursor =
+    membersHasMore && lastMemberDoc && VALID_ID_REGEX.test(lastMemberDoc.id)
+      ? lastMemberDoc.id
+      : null;
+
   const members: ClinicMember[] = [];
-  for (const doc of memberDocs) {
+  for (const doc of memberSlice) {
     const d = doc.data;
     if (d.clinicId !== clinicId) continue;
     const memberUid = String(d.uid || doc.id);
@@ -519,6 +647,8 @@ export async function listTeamOverview(
   });
 
   const invitations: TeamInvitationSummary[] = [];
+  let invitationsHasMore = false;
+  let invitationsNextCursor: string | null = null;
   if (isClinicOwner) {
     let invDocs;
     try {
@@ -526,14 +656,32 @@ export async function listTeamOverview(
         parentPath: `clinics/${clinicId}`,
         collectionId: 'staffInvitations',
         filters: [{ fieldPath: 'clinicId', op: 'EQUAL', value: clinicId }],
-        limit: 100,
+        orderBy: [{ fieldPath: '__name__', direction: 'ASCENDING' }],
+        ...(invitationsCursorId
+          ? {
+              startAfter: [
+                asFirestoreReference(
+                  buildClinicSubdocRef(rest, clinicId, 'staffInvitations', invitationsCursorId)
+                ),
+              ],
+            }
+          : {}),
+        limit: invitationsLimit + 1,
         idToken,
       });
     } catch (err) {
       mapStaffFirestoreError(err, 'clinician');
     }
 
-    for (const doc of invDocs) {
+    invitationsHasMore = invDocs.length > invitationsLimit;
+    const invSlice = invitationsHasMore ? invDocs.slice(0, invitationsLimit) : invDocs;
+    const lastInvDoc = invSlice[invSlice.length - 1];
+    invitationsNextCursor =
+      invitationsHasMore && lastInvDoc && VALID_ID_REGEX.test(lastInvDoc.id)
+        ? lastInvDoc.id
+        : null;
+
+    for (const doc of invSlice) {
       const d = doc.data;
       if (d.clinicId !== clinicId) continue;
       const storedStatus: 'Pending' | 'Accepted' | 'Revoked' =
@@ -571,6 +719,12 @@ export async function listTeamOverview(
     isClinicOwner,
     members,
     invitations,
+    membersHasMore,
+    membersNextCursor,
+    membersTruncated: membersHasMore || Boolean(membersCursorId),
+    invitationsHasMore,
+    invitationsNextCursor,
+    invitationsTruncated: invitationsHasMore || Boolean(invitationsCursorId),
   };
 }
 

@@ -16,10 +16,12 @@ import {
 import type { CheckInSubmission, Patient, PortalSubmission } from '../types';
 import {
   fetchPendingPortalSubmissions,
+  fetchPendingPortalSubmissionsPage,
   requestDismissPortalSubmission,
   requestImportPortalSubmission,
   type DismissPortalSubmissionResponse,
   type ImportPortalSubmissionResponse,
+  type PendingPortalSubmissionsPageResponse,
 } from '../services/portalClient';
 import {
   createInitialPortalReviewState,
@@ -29,10 +31,12 @@ import {
   runDismissSubmissionAction,
   runImportSubmissionAction,
   runLoadPendingSubmissions,
+  runLoadPendingSubmissionsPage,
   type PortalReviewFilter,
   type PortalReviewState,
 } from '../utils/portalReviewController';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PaginationControls } from './PaginationControls';
 import { StatusIndicator } from './StatusIndicator';
 
 export interface PortalReviewViewProps {
@@ -46,6 +50,10 @@ export interface PortalReviewViewProps {
   onActionFeedback?: (type: 'success' | 'error', message: string) => void;
   initialState?: PortalReviewState;
   loadPendingSubmissions?: (clinicId: string) => Promise<PortalSubmission[]>;
+  loadPendingSubmissionsPage?: (
+    clinicId: string,
+    opts?: { cursor?: string | null }
+  ) => Promise<PendingPortalSubmissionsPageResponse>;
   onImportSubmission?: (params: {
     clinicId: string;
     tokenHash: string;
@@ -66,7 +74,8 @@ export const PortalReviewView: React.FC<PortalReviewViewProps> = ({
   onMarkCheckInReviewed,
   onActionFeedback,
   initialState,
-  loadPendingSubmissions = fetchPendingPortalSubmissions,
+  loadPendingSubmissions,
+  loadPendingSubmissionsPage,
   onImportSubmission = requestImportPortalSubmission,
   onDismissSubmission = requestDismissPortalSubmission,
 }) => {
@@ -74,23 +83,48 @@ export const PortalReviewView: React.FC<PortalReviewViewProps> = ({
     initialState ?? createInitialPortalReviewState()
   );
   const actionLockRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const effectiveFetchPending = loadPendingSubmissions ?? fetchPendingPortalSubmissions;
+  const effectiveFetchPendingPage =
+    loadPendingSubmissionsPage ??
+    (loadPendingSubmissions ? undefined : fetchPendingPortalSubmissionsPage);
 
   const loadQueue = useCallback(
-    async (isRefresh = false) => {
+    async (
+      isRefresh = false,
+      opts?: { cursor?: string | null; pageIndex?: number }
+    ) => {
+      const mySeq = loadSeqRef.current + 1;
+      loadSeqRef.current = mySeq;
+      if (effectiveFetchPendingPage) {
+        const targetPageIndex = opts?.pageIndex ?? 0;
+        const targetCursor = opts?.cursor ?? null;
+        await runLoadPendingSubmissionsPage({
+          clinicId,
+          isAuthorizedClinician,
+          isRefresh,
+          cursor: targetCursor,
+          pageIndex: targetPageIndex,
+          fetchPendingPage: effectiveFetchPendingPage,
+          updateState: setState,
+          isStale: () => mySeq !== loadSeqRef.current,
+        });
+        return;
+      }
       await runLoadPendingSubmissions({
         clinicId,
         isAuthorizedClinician,
         isRefresh,
-        fetchPending: loadPendingSubmissions,
+        fetchPending: effectiveFetchPending,
         updateState: setState,
       });
     },
-    [clinicId, isAuthorizedClinician, loadPendingSubmissions]
+    [clinicId, isAuthorizedClinician, effectiveFetchPending, effectiveFetchPendingPage]
   );
 
   useEffect(() => {
     if (initialState) return;
-    void loadQueue(false);
+    void loadQueue(false, { cursor: null, pageIndex: 0 });
   }, [initialState, loadQueue]);
 
   const filteredSubmissions = useMemo(
@@ -133,7 +167,7 @@ export const PortalReviewView: React.FC<PortalReviewViewProps> = ({
       isAuthorizedClinician,
       actionLock: actionLockRef,
       importSubmission: onImportSubmission,
-      fetchPending: loadPendingSubmissions,
+      fetchPending: effectiveFetchPending,
       updateState: setState,
       resolvePatientName,
     });
@@ -154,7 +188,7 @@ export const PortalReviewView: React.FC<PortalReviewViewProps> = ({
       isAuthorizedClinician,
       actionLock: actionLockRef,
       dismissSubmission: onDismissSubmission,
-      fetchPending: loadPendingSubmissions,
+      fetchPending: effectiveFetchPending,
       updateState: setState,
     });
     if (result && onActionFeedback) {
@@ -247,7 +281,7 @@ export const PortalReviewView: React.FC<PortalReviewViewProps> = ({
           <button
             type="button"
             disabled={state.loading || state.refreshing || state.actionInFlight !== null}
-            onClick={() => void loadQueue(true)}
+            onClick={() => void loadQueue(true, { cursor: null, pageIndex: 0 })}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
           >
             <RefreshCw
@@ -258,6 +292,17 @@ export const PortalReviewView: React.FC<PortalReviewViewProps> = ({
           </button>
         </div>
       </section>
+
+      {(state.hasMore || (state.pageIndex ?? 0) > 0) && (
+        <div
+          role="status"
+          className="px-4 py-2.5 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl"
+        >
+          More pending patient submissions exist beyond this page. The{' '}
+          <span className="font-semibold">Contact Requested</span> filter and submitted-date
+          sorting apply to the current page (Page {(state.pageIndex ?? 0) + 1}).
+        </div>
+      )}
 
       {/* Action Feedback Banner (Success / Conflict / Error) */}
       {state.feedback && (
@@ -464,6 +509,35 @@ export const PortalReviewView: React.FC<PortalReviewViewProps> = ({
                 );
               })}
             </div>
+            {(state.hasMore || (state.pageIndex ?? 0) > 0) && (
+              <PaginationControls
+                pageNumber={(state.pageIndex ?? 0) + 1}
+                itemCountOnPage={state.submissions.length}
+                hasPrevious={(state.pageIndex ?? 0) > 0}
+                hasNext={Boolean(state.hasMore && state.nextCursor)}
+                loading={state.loading || state.refreshing}
+                error={state.loadError}
+                itemLabel="submissions"
+                note="Contact Requested filter and submitted-date sorting are page-local."
+                onPrevious={() => {
+                  const targetIdx = Math.max(0, (state.pageIndex ?? 0) - 1);
+                  const targetCursor = (state.pageCursors ?? [null])[targetIdx] ?? null;
+                  void loadQueue(false, { cursor: targetCursor, pageIndex: targetIdx });
+                }}
+                onNext={() => {
+                  if (!state.nextCursor) return;
+                  void loadQueue(false, {
+                    cursor: state.nextCursor,
+                    pageIndex: (state.pageIndex ?? 0) + 1,
+                  });
+                }}
+                onRetry={() => {
+                  const curIdx = state.pageIndex ?? 0;
+                  const curCursor = (state.pageCursors ?? [null])[curIdx] ?? null;
+                  void loadQueue(true, { cursor: curCursor, pageIndex: curIdx });
+                }}
+              />
+            )}
           </div>
 
           {/* Submission Detail View */}

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Eye, Printer } from 'lucide-react';
+import { AlertTriangle, Download, Eye, Printer } from 'lucide-react';
 import { Appointment, CheckInSubmission, Patient, StaffDoctor } from '../types';
 import { getClinicTodayIso } from '../utils/reminderPreferences';
 import { escapeCsvCell } from '../utils/sanitization';
@@ -13,6 +13,9 @@ interface ReportsViewProps {
   doctors: StaffDoctor[];
   clinicTimezone?: string;
   todayIso?: string;
+  patientsTruncated?: boolean;
+  appointmentsTruncated?: boolean;
+  checkInsTruncated?: boolean;
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -23,6 +26,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   doctors,
   clinicTimezone,
   todayIso,
+  patientsTruncated = false,
+  appointmentsTruncated = false,
+  checkInsTruncated = false,
 }) => {
   const activeTodayIso = todayIso ?? getClinicTodayIso(clinicTimezone);
   const [doctorFilter, setDoctorFilter] = useState<string>('All');
@@ -129,6 +135,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {(patientsTruncated || appointmentsTruncated || checkInsTruncated) && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 px-4 py-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl no-print"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="leading-relaxed">
+            <span className="font-semibold">Partial report data:</span> Counts and CSV export
+            reflect only the currently loaded Firestore records (
+            {[
+              patientsTruncated ? 'patients' : null,
+              appointmentsTruncated ? 'appointments' : null,
+              checkInsTruncated ? 'check-ins' : null,
+            ]
+              .filter(Boolean)
+              .join(', ')}{' '}
+            exceed the live window). Load additional records before treating totals as complete.
+          </p>
+        </div>
+      )}
 
       {/* Report Summary Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

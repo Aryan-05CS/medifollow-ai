@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ClipboardCheck, ShieldAlert } from 'lucide-react';
 import { CheckInSubmission, Patient, QuestionnaireQuestion } from '../types';
+import { type CursorPageResult } from '../utils/collectionPagination';
+import { useClinicCursorPagination } from '../hooks/useClinicCursorPagination';
+import { PaginationControls } from './PaginationControls';
 import { StatusIndicator } from './StatusIndicator';
 
 interface PatientCheckInViewProps {
@@ -8,6 +11,12 @@ interface PatientCheckInViewProps {
   checkIns: CheckInSubmission[];
   questions: QuestionnaireQuestion[];
   clinicName: string;
+  clinicId?: string;
+  checkInsTruncated?: boolean;
+  loadCheckInsPage?: (params: {
+    cursor: unknown | null;
+    pageSize?: number;
+  }) => Promise<CursorPageResult<CheckInSubmission, unknown>>;
   onSubmitCheckIn: (submission: {
     patientId: string;
     feeling: CheckInSubmission['feeling'];
@@ -27,11 +36,31 @@ export const PatientCheckInView: React.FC<PatientCheckInViewProps> = ({
   checkIns,
   questions,
   clinicName,
+  clinicId,
+  checkInsTruncated = false,
+  loadCheckInsPage,
   onSubmitCheckIn,
   onMarkReviewed,
   onSelectPatient,
 }) => {
   const [activeTab, setActiveTab] = useState<'preview' | 'queue'>('preview');
+  const [browseAllMode, setBrowseAllMode] = useState(false);
+
+  const compareCheckInsDesc = React.useCallback(
+    (a: CheckInSubmission, b: CheckInSubmission) =>
+      b.submittedAt.localeCompare(a.submittedAt) || a.id.localeCompare(b.id),
+    []
+  );
+
+  const pager = useClinicCursorPagination<CheckInSubmission, unknown>({
+    enabled: Boolean(activeTab === 'queue' && browseAllMode && loadCheckInsPage),
+    clinicId,
+    filterKey: 'all',
+    compareFn: compareCheckInsDesc,
+    fetchPage: loadCheckInsPage,
+  });
+
+  const displayedCheckIns = browseAllMode && loadCheckInsPage ? pager.items : checkIns;
   const [patientId, setPatientId] = useState(patients[0]?.id ?? '');
   const [feeling, setFeeling] = useState<CheckInSubmission['feeling']>('Feeling well');
   const [concernsForDoctor, setConcernsForDoctor] = useState('');
@@ -105,7 +134,13 @@ export const PatientCheckInView: React.FC<PatientCheckInViewProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Submitted Check-Ins ({checkIns.length})
+            Submitted Check-Ins (
+            {browseAllMode
+              ? `Page ${pager.pageNumber}`
+              : checkInsTruncated
+              ? `${checkIns.length} loaded`
+              : checkIns.length}
+            )
           </button>
         </div>
 
@@ -382,22 +417,56 @@ export const PatientCheckInView: React.FC<PatientCheckInViewProps> = ({
       ) : (
         /* Submitted Check-Ins Queue */
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-base font-semibold text-slate-900">
-              Patient Check-In Submissions
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Review patient responses and clear items from the awaiting review queue
-            </p>
+          <div className="px-5 py-4 border-b border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Patient Check-In Submissions
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Review patient responses and clear items from the awaiting review queue
+                </p>
+              </div>
+              {loadCheckInsPage && (checkInsTruncated || browseAllMode) && (
+                <button
+                  type="button"
+                  onClick={() => setBrowseAllMode((prev) => !prev)}
+                  className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+                >
+                  {browseAllMode ? 'Return to Live View' : 'Browse All Pages'}
+                </button>
+              )}
+            </div>
+            {checkInsTruncated && !browseAllMode && (
+              <div
+                role="status"
+                className="px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg"
+              >
+                More than 100 check-in submissions exist in Firestore. Live view shows the first
+                100 records — use <span className="font-semibold">Browse All Pages</span> to
+                navigate all submissions.
+              </div>
+            )}
+            {browseAllMode && loadCheckInsPage && (
+              <div
+                role="status"
+                className="px-3 py-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <span className="font-semibold">Browse All Pages (Page {pager.pageNumber}):</span>{' '}
+                Submission-date sorting is page-local within each Firestore cursor page.
+              </div>
+            )}
           </div>
 
-          {checkIns.length === 0 ? (
+          {displayedCheckIns.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-500">
-              No check-in submissions recorded yet.
+              {browseAllMode && pager.loading
+                ? 'Loading check-in submissions from Cloud Firestore...'
+                : 'No check-in submissions recorded yet.'}
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {checkIns.map((chk) => (
+              {displayedCheckIns.map((chk) => (
                 <div
                   key={chk.id}
                   className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70"
@@ -452,6 +521,22 @@ export const PatientCheckInView: React.FC<PatientCheckInViewProps> = ({
                 </div>
               ))}
             </div>
+          )}
+
+          {browseAllMode && loadCheckInsPage && (
+            <PaginationControls
+              pageNumber={pager.pageNumber}
+              itemCountOnPage={pager.items.length}
+              hasPrevious={pager.hasPrevious}
+              hasNext={pager.hasNext}
+              loading={pager.loading}
+              error={pager.error}
+              itemLabel="check-ins"
+              note="Sorted by submission date descending within each Firestore cursor page."
+              onPrevious={() => void pager.loadPrevious()}
+              onNext={() => void pager.loadNext()}
+              onRetry={() => pager.retry()}
+            />
           )}
         </div>
       )}

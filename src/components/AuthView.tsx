@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Activity, Building2, Info, Loader2, LogIn, ShieldCheck } from 'lucide-react';
 import { User, signInWithPopup, signOut } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
+import { auth, clearWorkspaceAccessToken, googleProvider } from '../firebase';
 import { sanitizeId } from '../services/clinicService';
 
 interface AuthViewProps {
@@ -45,11 +45,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       if (!cred.user.emailVerified) {
+        clearWorkspaceAccessToken();
         setAuthError(
           'Your Google account email must be verified to access clinic records.'
         );
         await signOut(auth);
+        return;
       }
+      // Ordinary sign-in requests no Workspace scopes; Calendar/Contacts tokens are requested on demand.
+      clearWorkspaceAccessToken();
     } catch (error) {
       const msg =
         error instanceof Error ? error.message : 'Unable to sign in with Google.';

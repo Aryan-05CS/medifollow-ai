@@ -34,6 +34,10 @@ describe('MediFollow AI Security & Sanitization Verification', () => {
       rules,
       /match \/activities\/\{activityId\}[\s\S]*allow update: if false;\s*allow delete: if isValidId\(clinicId\) && isValidId\(activityId\) && isClinicOwner\(clinicId\)/
     );
+    assert.match(
+      rules,
+      /match \/appointments\/\{appointmentId\}[\s\S]*allow delete: if isValidId\(clinicId\)\s*&& isValidId\(appointmentId\)\s*&& isClinicMember\(clinicId\)\s*&& existing\(\)\.clinicId == clinicId\s*&& \(existing\(\)\.status != 'Completed' \|\| isClinicOwner\(clinicId\)\);/
+    );
   });
 
   it('enforces nested note/doctor/question helpers and map bounds in firestore.rules', () => {

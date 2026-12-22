@@ -25,6 +25,7 @@ import {
 } from '../services/teamClient';
 import { buildJoinShareUrl } from '../utils/portalTokenUrl';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PaginationControls } from './PaginationControls';
 
 interface TeamManagementViewProps {
   clinicId: string;
@@ -75,23 +76,96 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
     run: () => Promise<void>;
   } | null>(null);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
-    setLoadError('');
-    try {
-      const data = await fetchTeamOverview(clinicId);
-      setOverview(data);
-    } catch (err) {
-      setLoadError(
-        err instanceof Error ? err.message : 'Unable to load clinic team roster.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [clinicId]);
+  const [membersPageCursors, setMembersPageCursors] = useState<Array<string | null>>([null]);
+  const [membersPageIndex, setMembersPageIndex] = useState(0);
+  const [invitationsPageCursors, setInvitationsPageCursors] = useState<Array<string | null>>([null]);
+  const [invitationsPageIndex, setInvitationsPageIndex] = useState(0);
+  const membersPageCursorsRef = React.useRef(membersPageCursors);
+  membersPageCursorsRef.current = membersPageCursors;
+  const membersPageIndexRef = React.useRef(membersPageIndex);
+  membersPageIndexRef.current = membersPageIndex;
+  const invitationsPageCursorsRef = React.useRef(invitationsPageCursors);
+  invitationsPageCursorsRef.current = invitationsPageCursors;
+  const invitationsPageIndexRef = React.useRef(invitationsPageIndex);
+  invitationsPageIndexRef.current = invitationsPageIndex;
+  const requestSeqRef = React.useRef(0);
+
+  const loadOverview = useCallback(
+    async (opts?: {
+      membersPageIdx?: number;
+      membersCursor?: string | null;
+      invitationsPageIdx?: number;
+      invitationsCursor?: string | null;
+      resetPagination?: boolean;
+    }) => {
+      const mySeq = requestSeqRef.current + 1;
+      requestSeqRef.current = mySeq;
+
+      const nextMembersIdx = opts?.resetPagination
+        ? 0
+        : (opts?.membersPageIdx ?? membersPageIndexRef.current);
+      const nextMembersCursor = opts?.resetPagination
+        ? null
+        : opts?.membersCursor !== undefined
+        ? opts.membersCursor
+        : (membersPageCursorsRef.current[nextMembersIdx] ?? null);
+      const nextInvIdx = opts?.resetPagination
+        ? 0
+        : (opts?.invitationsPageIdx ?? invitationsPageIndexRef.current);
+      const nextInvCursor = opts?.resetPagination
+        ? null
+        : opts?.invitationsCursor !== undefined
+        ? opts.invitationsCursor
+        : (invitationsPageCursorsRef.current[nextInvIdx] ?? null);
+
+      setLoading(true);
+      setLoadError('');
+      try {
+        const data = await fetchTeamOverview(clinicId, {
+          membersCursor: nextMembersCursor,
+          invitationsCursor: nextInvCursor,
+        });
+        if (mySeq !== requestSeqRef.current) return;
+        setOverview(data);
+        if (opts?.resetPagination) {
+          setMembersPageCursors([null]);
+          setMembersPageIndex(0);
+          setInvitationsPageCursors([null]);
+          setInvitationsPageIndex(0);
+        } else {
+          if (opts?.membersPageIdx !== undefined) {
+            setMembersPageIndex(opts.membersPageIdx);
+            setMembersPageCursors((prev) => {
+              const copy = prev.slice(0, opts.membersPageIdx! + 1);
+              copy[opts.membersPageIdx!] = nextMembersCursor;
+              return copy;
+            });
+          }
+          if (opts?.invitationsPageIdx !== undefined) {
+            setInvitationsPageIndex(opts.invitationsPageIdx);
+            setInvitationsPageCursors((prev) => {
+              const copy = prev.slice(0, opts.invitationsPageIdx! + 1);
+              copy[opts.invitationsPageIdx!] = nextInvCursor;
+              return copy;
+            });
+          }
+        }
+      } catch (err) {
+        if (mySeq !== requestSeqRef.current) return;
+        setLoadError(
+          err instanceof Error ? err.message : 'Unable to load clinic team roster.'
+        );
+      } finally {
+        if (mySeq === requestSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [clinicId]
+  );
 
   useEffect(() => {
-    void loadOverview();
+    void loadOverview({ resetPagination: true });
   }, [loadOverview]);
 
   const activeCount = useMemo(
@@ -320,16 +394,22 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
       {/* Concise Summary Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Active Team Members</div>
+          <div className="text-xs font-medium text-slate-500">
+            Active Team Members{overview?.membersTruncated ? ' (this page)' : ''}
+          </div>
           <div className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{activeCount}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Revoked Members</div>
+          <div className="text-xs font-medium text-slate-500">
+            Revoked Members{overview?.membersTruncated ? ' (this page)' : ''}
+          </div>
           <div className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{revokedCount}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs font-medium text-slate-500">
-            {isClinicOwner ? 'Pending Staff Invitations' : 'Clinic Access Scope'}
+            {isClinicOwner
+              ? `Pending Staff Invitations${overview?.invitationsTruncated ? ' (this page)' : ''}`
+              : 'Clinic Access Scope'}
           </div>
           <div className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
             {isClinicOwner ? pendingInviteCount : 'Single Clinic'}
@@ -491,6 +571,15 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
             ))}
           </div>
         </div>
+        {overview?.membersTruncated && (
+          <div
+            role="status"
+            className="mx-5 mt-3 px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg"
+          >
+            More than one page of clinic members exists. Status filters and sorting apply to the
+            current page — use Previous / Next below to view all members.
+          </div>
+        )}
 
         {filteredMembers.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
@@ -613,6 +702,33 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
             </table>
           </div>
         )}
+        {(overview?.membersHasMore || membersPageIndex > 0) && (
+          <PaginationControls
+            pageNumber={membersPageIndex + 1}
+            itemCountOnPage={overview?.members.length ?? 0}
+            hasPrevious={membersPageIndex > 0}
+            hasNext={Boolean(overview?.membersHasMore && overview?.membersNextCursor)}
+            loading={loading}
+            error={loadError || null}
+            itemLabel="members"
+            note="Status filter and display sorting apply to the current member page (page-local)."
+            onPrevious={() => {
+              const targetIdx = Math.max(0, membersPageIndex - 1);
+              void loadOverview({
+                membersPageIdx: targetIdx,
+                membersCursor: membersPageCursors[targetIdx] ?? null,
+              });
+            }}
+            onNext={() => {
+              if (!overview?.membersNextCursor) return;
+              void loadOverview({
+                membersPageIdx: membersPageIndex + 1,
+                membersCursor: overview.membersNextCursor,
+              });
+            }}
+            onRetry={() => void loadOverview()}
+          />
+        )}
       </section>
 
       {/* Owner-Only Staff Invitations Table */}
@@ -642,6 +758,15 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
               ))}
             </div>
           </div>
+          {overview?.invitationsTruncated && (
+            <div
+              role="status"
+              className="mx-5 mt-3 px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg"
+            >
+              More than one page of staff invitations exists. Status filters and sorting apply to
+              the current page — use Previous / Next below to view all invitations.
+            </div>
+          )}
 
           {filteredInvitations.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
@@ -727,6 +852,33 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                 </tbody>
               </table>
             </div>
+          )}
+          {(overview?.invitationsHasMore || invitationsPageIndex > 0) && (
+            <PaginationControls
+              pageNumber={invitationsPageIndex + 1}
+              itemCountOnPage={overview?.invitations.length ?? 0}
+              hasPrevious={invitationsPageIndex > 0}
+              hasNext={Boolean(overview?.invitationsHasMore && overview?.invitationsNextCursor)}
+              loading={loading}
+              error={loadError || null}
+              itemLabel="invitations"
+              note="Status filter, Expired check, and date sorting apply to the current invitation page (page-local)."
+              onPrevious={() => {
+                const targetIdx = Math.max(0, invitationsPageIndex - 1);
+                void loadOverview({
+                  invitationsPageIdx: targetIdx,
+                  invitationsCursor: invitationsPageCursors[targetIdx] ?? null,
+                });
+              }}
+              onNext={() => {
+                if (!overview?.invitationsNextCursor) return;
+                void loadOverview({
+                  invitationsPageIdx: invitationsPageIndex + 1,
+                  invitationsCursor: overview.invitationsNextCursor,
+                });
+              }}
+              onRetry={() => void loadOverview()}
+            />
           )}
         </section>
       )}

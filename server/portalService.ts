@@ -9,6 +9,7 @@ import type {
 } from '../src/types.ts';
 import { clampStr } from '../src/utils/sanitization.ts';
 import {
+  asFirestoreReference,
   asFirestoreTimestamp,
   FirestoreRestError,
   type FirestoreRestClient,
@@ -802,15 +803,51 @@ export async function getPortalInvitationStatus(
   };
 }
 
-export async function listPendingPortalSubmissions(
+const DEFAULT_PENDING_SUBMISSIONS_PAGE_SIZE = 100;
+const MAX_PENDING_SUBMISSIONS_PAGE_SIZE = 100;
+
+export interface PendingPortalSubmissionsPageOutput {
+  submissions: PortalSubmission[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  truncated: boolean;
+}
+
+export async function listPendingPortalSubmissionsPage(
   rest: FirestoreRestClient,
-  params: { clinicId: string; uid: string; idToken: string }
-): Promise<PortalSubmission[]> {
+  params: {
+    clinicId: string;
+    uid: string;
+    idToken: string;
+    pageSize?: number;
+    cursor?: string | null;
+  }
+): Promise<PendingPortalSubmissionsPageOutput> {
   const idToken = assertNonEmptyIdToken(params.idToken);
   const clinicId = assertValidId(params.clinicId, 'INVALID_CLINIC_ID', 'clinic ID', 3, 64);
   const uid = assertValidId(params.uid, 'INVALID_UID', 'user ID', 1, 128);
 
+  let pageSize = DEFAULT_PENDING_SUBMISSIONS_PAGE_SIZE;
+  if (params.pageSize !== undefined && params.pageSize !== null) {
+    if (!Number.isFinite(params.pageSize) || !Number.isInteger(params.pageSize) || params.pageSize < 1) {
+      throw new PortalServiceError(400, 'INVALID_LIMIT', 'Page limit must be a positive integer.');
+    }
+    pageSize = Math.min(params.pageSize, MAX_PENDING_SUBMISSIONS_PAGE_SIZE);
+  }
+
+  let cursorHash: string | null = null;
+  if (params.cursor !== undefined && params.cursor !== null && params.cursor !== '') {
+    if (!isValidSha256Hex(params.cursor)) {
+      throw new PortalServiceError(400, 'INVALID_CURSOR', 'Invalid submissions pagination cursor.');
+    }
+    cursorHash = params.cursor;
+  }
+
   await assertActiveClinicMember(rest, clinicId, uid, idToken);
+
+  const cursorRef = cursorHash
+    ? `projects/${rest.projectId}/databases/${rest.databaseId}/documents/clinics/${clinicId}/portalSubmissions/${cursorHash}`
+    : null;
 
   let docs;
   try {
@@ -821,15 +858,23 @@ export async function listPendingPortalSubmissions(
         { fieldPath: 'clinicId', op: 'EQUAL', value: clinicId },
         { fieldPath: 'importStatus', op: 'EQUAL', value: 'pending' },
       ],
-      limit: 100,
+      orderBy: [{ fieldPath: '__name__', direction: 'ASCENDING' }],
+      ...(cursorRef ? { startAfter: [asFirestoreReference(cursorRef)] } : {}),
+      limit: pageSize + 1,
       idToken,
     });
   } catch (err) {
     mapFirestoreRestError(err, 'clinician');
   }
 
+  const hasMore = docs.length > pageSize;
+  const pageDocs = hasMore ? docs.slice(0, pageSize) : docs;
+  const lastDoc = pageDocs[pageDocs.length - 1];
+  const nextCursor =
+    hasMore && lastDoc && isValidSha256Hex(lastDoc.id) ? lastDoc.id : null;
+
   const submissions: PortalSubmission[] = [];
-  for (const doc of docs) {
+  for (const doc of pageDocs) {
     const data = doc.data;
     if (data.clinicId !== clinicId || data.importStatus !== 'pending') continue;
     const tokenHash = isValidSha256Hex(data.tokenHash) ? data.tokenHash : doc.id;
@@ -866,7 +911,20 @@ export async function listPendingPortalSubmissions(
   }
 
   submissions.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
-  return submissions;
+  return {
+    submissions,
+    hasMore,
+    nextCursor,
+    truncated: hasMore || Boolean(cursorHash),
+  };
+}
+
+export async function listPendingPortalSubmissions(
+  rest: FirestoreRestClient,
+  params: { clinicId: string; uid: string; idToken: string }
+): Promise<PortalSubmission[]> {
+  const page = await listPendingPortalSubmissionsPage(rest, params);
+  return page.submissions;
 }
 
 export interface PublicPortalSessionContext {

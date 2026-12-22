@@ -271,7 +271,6 @@ describe('Phase 7D.1: Reminder Preferences, Clinic Timezone, and Patient Consent
           reminderLeadTimes: ['48h', '24h'],
         },
         onUpdateSettings: () => true,
-        onRequestResetDemoData: () => {},
       })
     );
 
@@ -289,7 +288,6 @@ describe('Phase 7D.1: Reminder Preferences, Clinic Timezone, and Patient Consent
         isClinicOwner: false,
         settings: initialSettings,
         onUpdateSettings: () => true,
-        onRequestResetDemoData: () => {},
       })
     );
     assert.match(staffSettingsHtml, /restricted to the clinic owner/);

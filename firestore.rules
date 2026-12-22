@@ -1285,7 +1285,11 @@ service cloud.firestore {
           && isValidAppointment(incoming(), clinicId, appointmentId)
           && (existing().status != 'Completed' || isClinicOwner(clinicId))
           && hasValidAppointmentUpdate(incoming(), existing());
-        allow delete: if isValidId(clinicId) && isValidId(appointmentId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        allow delete: if isValidId(clinicId)
+          && isValidId(appointmentId)
+          && isClinicMember(clinicId)
+          && existing().clinicId == clinicId
+          && (existing().status != 'Completed' || isClinicOwner(clinicId));
       }
 
       // Patient Check-In Submissions

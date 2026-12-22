@@ -2,6 +2,7 @@ import type { PortalSubmission } from '../types';
 import type {
   DismissPortalSubmissionResponse,
   ImportPortalSubmissionResponse,
+  PendingPortalSubmissionsPageResponse,
 } from '../services/portalClient';
 
 export type PortalReviewFilter = 'all' | 'contact-requested';
@@ -26,6 +27,10 @@ export interface PortalReviewState {
   actionInFlight: PortalReviewActionType;
   confirmDismissTokenHash: string | null;
   feedback: PortalReviewFeedback | null;
+  hasMore?: boolean;
+  nextCursor?: string | null;
+  pageIndex?: number;
+  pageCursors?: Array<string | null>;
 }
 
 export function createInitialPortalReviewState(): PortalReviewState {
@@ -39,6 +44,10 @@ export function createInitialPortalReviewState(): PortalReviewState {
     actionInFlight: null,
     confirmDismissTokenHash: null,
     feedback: null,
+    hasMore: false,
+    nextCursor: null,
+    pageIndex: 0,
+    pageCursors: [null],
   };
 }
 
@@ -198,6 +207,88 @@ export async function runLoadPendingSubmissions(params: {
       loadError: message,
     }));
     return [];
+  }
+}
+
+export async function runLoadPendingSubmissionsPage(params: {
+  clinicId: string;
+  isAuthorizedClinician: boolean;
+  isRefresh?: boolean;
+  cursor?: string | null;
+  pageIndex?: number;
+  fetchPendingPage: (
+    clinicId: string,
+    opts?: { cursor?: string | null }
+  ) => Promise<PendingPortalSubmissionsPageResponse>;
+  updateState: (updater: (prev: PortalReviewState) => PortalReviewState) => void;
+  isStale?: () => boolean;
+}): Promise<PendingPortalSubmissionsPageResponse | null> {
+  const {
+    clinicId,
+    isAuthorizedClinician,
+    isRefresh = false,
+    cursor = null,
+    pageIndex = 0,
+    fetchPendingPage,
+    updateState,
+    isStale,
+  } = params;
+
+  if (!isAuthorizedClinician || !clinicId) {
+    updateState((prev) => ({
+      ...prev,
+      submissions: [],
+      selectedTokenHash: null,
+      loading: false,
+      refreshing: false,
+      hasMore: false,
+      nextCursor: null,
+      pageIndex: 0,
+      pageCursors: [null],
+      loadError: 'Verified clinician authentication and active clinic membership are required.',
+    }));
+    return null;
+  }
+
+  updateState((prev) => ({
+    ...prev,
+    loading: !isRefresh,
+    refreshing: isRefresh,
+    loadError: null,
+  }));
+
+  try {
+    const page = await fetchPendingPage(clinicId, { cursor });
+    if (isStale?.()) return null;
+    updateState((prev) => {
+      const nextSelected = resolveSelectedSubmission(page.submissions, prev.selectedTokenHash);
+      const prevCursors = prev.pageCursors ?? [null];
+      const nextCursors = prevCursors.slice(0, pageIndex + 1);
+      nextCursors[pageIndex] = cursor;
+      return {
+        ...prev,
+        submissions: page.submissions,
+        selectedTokenHash: nextSelected?.tokenHash ?? null,
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+        pageIndex,
+        pageCursors: nextCursors,
+        loading: false,
+        refreshing: false,
+        loadError: null,
+      };
+    });
+    return page;
+  } catch (err) {
+    if (isStale?.()) return null;
+    const { message } = formatPortalReviewError(err, 'load');
+    updateState((prev) => ({
+      ...prev,
+      loading: false,
+      refreshing: false,
+      loadError: message,
+    }));
+    return null;
   }
 }
 

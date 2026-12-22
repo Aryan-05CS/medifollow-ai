@@ -15,6 +15,9 @@ import {
   resolveClinicTimezone,
 } from '../utils/reminderPreferences';
 import { computeAppointmentReminderEligibility } from '../utils/reminderEligibility';
+import { type CursorPageResult } from '../utils/collectionPagination';
+import { useClinicCursorPagination } from '../hooks/useClinicCursorPagination';
+import { PaginationControls } from './PaginationControls';
 import { StatusIndicator } from './StatusIndicator';
 
 interface FollowUpSchedulerViewProps {
@@ -26,6 +29,13 @@ interface FollowUpSchedulerViewProps {
   reminderLeadTimes?: ReminderLeadTime[];
   upcomingRemindersEnabled?: boolean;
   dispatchingAppointmentId?: string | null;
+  clinicId?: string;
+  appointmentsTruncated?: boolean;
+  loadAppointmentsPage?: (params: {
+    cursor: unknown | null;
+    pageSize?: number;
+    status?: Appointment['status'];
+  }) => Promise<CursorPageResult<Appointment, unknown>>;
   onDispatchMockReminder?: (
     appointment: Appointment,
     leadTime: ReminderLeadTime,
@@ -58,6 +68,9 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
   reminderLeadTimes,
   upcomingRemindersEnabled = true,
   dispatchingAppointmentId,
+  clinicId,
+  appointmentsTruncated = false,
+  loadAppointmentsPage,
   onDispatchMockReminder,
   onCreateAppointment,
   onUpdateReminder,
@@ -80,6 +93,36 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [activeTab, setActiveTab] = useState<AppointmentFilterTab>('all');
+  const [browseAllMode, setBrowseAllMode] = useState(false);
+
+  const compareAppointmentsDesc = React.useCallback(
+    (a: Appointment, b: Appointment) =>
+      b.date.localeCompare(a.date) || a.id.localeCompare(b.id),
+    []
+  );
+
+  const fetchAppointmentsWithStatus = React.useCallback(
+    (params: { cursor: unknown | null; pageSize?: number }) => {
+      if (!loadAppointmentsPage) {
+        return Promise.resolve({ items: [], hasMore: false, nextCursor: null });
+      }
+      return loadAppointmentsPage({
+        ...params,
+        ...(activeTab !== 'all' ? { status: activeTab } : {}),
+      });
+    },
+    [loadAppointmentsPage, activeTab]
+  );
+
+  const pager = useClinicCursorPagination<Appointment, unknown>({
+    enabled: Boolean(browseAllMode && loadAppointmentsPage),
+    clinicId,
+    filterKey: activeTab,
+    compareFn: compareAppointmentsDesc,
+    fetchPage: loadAppointmentsPage ? fetchAppointmentsWithStatus : undefined,
+  });
+
+  const activeAppointments = browseAllMode && loadAppointmentsPage ? pager.items : appointments;
 
   useEffect(() => {
     if (preselectedPatientId && patients.some((p) => p.id === preselectedPatientId)) {
@@ -89,13 +132,13 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
     }
   }, [preselectedPatientId, patients, patientId]);
 
-  const allList = [...appointments].sort((a, b) => b.date.localeCompare(a.date));
-  const scheduledList = appointments.filter((a) => a.status === 'Scheduled');
-  const completedList = appointments.filter((a) => a.status === 'Completed');
-  const overdueList = appointments.filter((a) => a.status === 'Overdue');
-  const cancelledList = appointments.filter((a) => a.status === 'Cancelled');
-  const missedList = appointments.filter((a) => a.status === 'Missed');
-  const rescheduledList = appointments.filter((a) => a.status === 'Rescheduled');
+  const allList = [...activeAppointments].sort(compareAppointmentsDesc);
+  const scheduledList = activeAppointments.filter((a) => a.status === 'Scheduled');
+  const completedList = activeAppointments.filter((a) => a.status === 'Completed');
+  const overdueList = activeAppointments.filter((a) => a.status === 'Overdue');
+  const cancelledList = activeAppointments.filter((a) => a.status === 'Cancelled');
+  const missedList = activeAppointments.filter((a) => a.status === 'Missed');
+  const rescheduledList = activeAppointments.filter((a) => a.status === 'Rescheduled');
 
   const visibleList =
     activeTab === 'all'
@@ -327,19 +370,71 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
                 Filter by lifecycle status, manage reminders, or modify appointments
               </p>
             </div>
+            {loadAppointmentsPage && (appointmentsTruncated || browseAllMode) && (
+              <button
+                type="button"
+                onClick={() => setBrowseAllMode((prev) => !prev)}
+                className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+              >
+                {browseAllMode ? 'Return to Live View' : 'Browse All Pages'}
+              </button>
+            )}
           </div>
+          {appointmentsTruncated && !browseAllMode && (
+            <div
+              role="status"
+              className="px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg"
+            >
+              More than 100 appointments exist in Firestore. Live view shows the first 100
+              records — use <span className="font-semibold">Browse All Pages</span> for
+              cursor-based Previous / Next navigation.
+            </div>
+          )}
+
+          {browseAllMode && loadAppointmentsPage && (
+            <div
+              role="status"
+              className="px-3 py-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg"
+            >
+              <span className="font-semibold">Browse All Pages (Page {pager.pageNumber}):</span>{' '}
+              Status tabs filter matching appointments across Cloud Firestore pages. Date sorting is
+              page-local within each cursor page; tab totals are hidden here because full
+              collection counts are not loaded.
+            </div>
+          )}
 
           {/* Filter Tabs for All 7 Statuses */}
           <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
             {(
               [
-                { key: 'all', label: `All (${allList.length})` },
-                { key: 'Scheduled', label: `Scheduled (${scheduledList.length})` },
-                { key: 'Completed', label: `Completed (${completedList.length})` },
-                { key: 'Overdue', label: `Overdue (${overdueList.length})` },
-                { key: 'Cancelled', label: `Cancelled (${cancelledList.length})` },
-                { key: 'Missed', label: `Missed (${missedList.length})` },
-                { key: 'Rescheduled', label: `Rescheduled (${rescheduledList.length})` },
+                {
+                  key: 'all',
+                  label: browseAllMode ? 'All' : `All (${allList.length})`,
+                },
+                {
+                  key: 'Scheduled',
+                  label: browseAllMode ? 'Scheduled' : `Scheduled (${scheduledList.length})`,
+                },
+                {
+                  key: 'Completed',
+                  label: browseAllMode ? 'Completed' : `Completed (${completedList.length})`,
+                },
+                {
+                  key: 'Overdue',
+                  label: browseAllMode ? 'Overdue' : `Overdue (${overdueList.length})`,
+                },
+                {
+                  key: 'Cancelled',
+                  label: browseAllMode ? 'Cancelled' : `Cancelled (${cancelledList.length})`,
+                },
+                {
+                  key: 'Missed',
+                  label: browseAllMode ? 'Missed' : `Missed (${missedList.length})`,
+                },
+                {
+                  key: 'Rescheduled',
+                  label: browseAllMode ? 'Rescheduled' : `Rescheduled (${rescheduledList.length})`,
+                },
               ] as const
             ).map((tab) => (
               <button
@@ -360,9 +455,11 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
 
         {visibleList.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
-            {appointments.length === 0
+            {browseAllMode && pager.loading
+              ? 'Loading appointments page from Cloud Firestore...'
+              : activeAppointments.length === 0
               ? 'No follow-up appointments scheduled yet. Use the form to schedule your first appointment.'
-              : `No appointments found for filter "${activeTab}".`}
+              : `No appointments found for filter "${activeTab}"${browseAllMode ? ' on this page' : ''}.`}
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
@@ -537,6 +634,26 @@ export const FollowUpSchedulerView: React.FC<FollowUpSchedulerViewProps> = ({
               );
             })}
           </div>
+        )}
+
+        {browseAllMode && loadAppointmentsPage && (
+          <PaginationControls
+            pageNumber={pager.pageNumber}
+            itemCountOnPage={pager.items.length}
+            hasPrevious={pager.hasPrevious}
+            hasNext={pager.hasNext}
+            loading={pager.loading}
+            error={pager.error}
+            itemLabel="appointments"
+            note={
+              activeTab === 'all'
+                ? 'Sorted by date descending within each Firestore cursor page (page-local sorting).'
+                : `Status filter "${activeTab}" queries Cloud Firestore across pages and resets to Page 1 when changed. Date sorting is page-local.`
+            }
+            onPrevious={() => void pager.loadPrevious()}
+            onNext={() => void pager.loadNext()}
+            onRetry={() => pager.retry()}
+          />
         )}
       </div>
     </div>

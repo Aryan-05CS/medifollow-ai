@@ -21,6 +21,9 @@ import type {
   PortalInvitationStatus,
 } from '../types';
 import { buildPortalShareUrl } from '../utils/portalTokenUrl';
+import { type CursorPageResult } from '../utils/collectionPagination';
+import { useClinicCursorPagination } from '../hooks/useClinicCursorPagination';
+import { PaginationControls } from './PaginationControls';
 
 interface PatientPortalViewProps {
   clinicId: string;
@@ -29,6 +32,12 @@ interface PatientPortalViewProps {
   appointments: Appointment[];
   invitations: PortalInvitation[];
   checkIns: CheckInSubmission[];
+  invitationsTruncated?: boolean;
+  loadInvitationsPage?: (params: {
+    cursor: unknown | null;
+    pageSize?: number;
+    status?: 'Created' | 'Submitted' | 'Revoked';
+  }) => Promise<CursorPageResult<PortalInvitation, unknown>>;
   onCreateInvitation: (params: {
     patientId: string;
     appointmentId: string;
@@ -69,11 +78,14 @@ const INVITATION_STATUS_STYLES: Record<PortalInvitationStatus, string> = {
 };
 
 export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
+  clinicId,
   clinicName,
   patients,
   appointments,
   invitations,
   checkIns,
+  invitationsTruncated = false,
+  loadInvitationsPage,
   onCreateInvitation,
   onRevokeInvitation,
   onMarkReviewed,
@@ -96,9 +108,49 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
   } | null>(null);
   const [copied, setCopied] = useState(false);
   const [invFilter, setInvFilter] = useState<'All' | PortalInvitationStatus>('All');
+  const [browseAllInvitations, setBrowseAllInvitations] = useState(false);
   const [reviewFilter, setReviewFilter] = useState<
     'Awaiting Clinic Review' | 'Contact Requested' | 'Reviewed' | 'All'
   >('Awaiting Clinic Review');
+
+  const compareInvitationsDesc = React.useCallback(
+    (a: PortalInvitation, b: PortalInvitation) =>
+      (b.createdAtLabel || '').localeCompare(a.createdAtLabel || '') ||
+      a.id.localeCompare(b.id),
+    []
+  );
+
+  const fetchInvitationsWithStatus = React.useCallback(
+    (params: { cursor: unknown | null; pageSize?: number }) => {
+      if (!loadInvitationsPage) {
+        return Promise.resolve({ items: [], hasMore: false, nextCursor: null });
+      }
+      // "Expired" is computed client-side from status === "Created" && expiresAt < now,
+      // so we narrow to "Created" server-side and finish expiration filtering on each page.
+      const queryStatus: 'Created' | 'Submitted' | 'Revoked' | undefined =
+        invFilter === 'All'
+          ? undefined
+          : invFilter === 'Expired'
+          ? 'Created'
+          : invFilter;
+      return loadInvitationsPage({
+        ...params,
+        ...(queryStatus ? { status: queryStatus } : {}),
+      });
+    },
+    [loadInvitationsPage, invFilter]
+  );
+
+  const invPager = useClinicCursorPagination<PortalInvitation, unknown>({
+    enabled: Boolean(browseAllInvitations && loadInvitationsPage),
+    clinicId,
+    filterKey: invFilter,
+    compareFn: compareInvitationsDesc,
+    fetchPage: loadInvitationsPage ? fetchInvitationsWithStatus : undefined,
+  });
+
+  const activeInvitations =
+    browseAllInvitations && loadInvitationsPage ? invPager.items : invitations;
 
   useEffect(() => {
     if (!patients.some((p) => p.id === selectedPatientId)) {
@@ -186,11 +238,11 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
   };
 
   const normalizedInvitations = useMemo(() => {
-    return invitations.map((inv) => ({
+    return activeInvitations.map((inv) => ({
       ...inv,
       effectiveStatus: getEffectiveInvitationStatus(inv),
     }));
-  }, [invitations]);
+  }, [activeInvitations]);
 
   const filteredInvitations = useMemo(() => {
     if (invFilter === 'All') return normalizedInvitations;
@@ -423,7 +475,14 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
               <div className="text-lg font-bold text-slate-900">
                 {normalizedInvitations.filter((i) => i.effectiveStatus === 'Created').length}
               </div>
-              <div className="text-[11px] text-slate-500">Active Links</div>
+              <div className="text-[11px] text-slate-500">
+                Active Links
+                {browseAllInvitations
+                  ? ' (this page)'
+                  : invitationsTruncated
+                  ? ' (loaded)'
+                  : ''}
+              </div>
             </div>
             <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
               <div className="text-lg font-bold text-amber-700">{pendingPortalCount}</div>
@@ -438,7 +497,13 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
         <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Check-In Invitations ({filteredInvitations.length})
+              Check-In Invitations ({filteredInvitations.length}
+              {browseAllInvitations
+                ? ' on page'
+                : invitationsTruncated
+                ? ' in loaded window'
+                : ''}
+              )
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Track link lifecycle across Created, Submitted, Expired, and Revoked states.
@@ -459,8 +524,40 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
                 {status}
               </button>
             ))}
+            {loadInvitationsPage && (invitationsTruncated || browseAllInvitations) && (
+              <button
+                type="button"
+                onClick={() => setBrowseAllInvitations((prev) => !prev)}
+                className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+              >
+                {browseAllInvitations ? 'Live View' : 'Browse All Pages'}
+              </button>
+            )}
           </div>
         </div>
+        {invitationsTruncated && !browseAllInvitations && (
+          <div
+            role="status"
+            className="mx-5 mt-4 px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg"
+          >
+            More than 100 portal invitations exist in Firestore. Live view shows the first 100
+            records — click <span className="font-semibold">Browse All Pages</span> to page
+            through all invitations.
+          </div>
+        )}
+        {browseAllInvitations && loadInvitationsPage && (
+          <div
+            role="status"
+            className="mx-5 mt-4 px-3 py-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg"
+          >
+            <span className="font-semibold">Browse All Pages (Page {invPager.pageNumber}):</span>{' '}
+            {invFilter === 'Expired'
+              ? 'Expired status is computed client-side from Created invitations on this page (page-local filter).'
+              : invFilter === 'All'
+              ? 'Creation-date sorting is page-local within each Firestore cursor page.'
+              : `Status "${invFilter}" queries Cloud Firestore across pages and resets to Page 1 when changed. Creation-date sorting is page-local.`}
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -478,8 +575,9 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
               {filteredInvitations.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-5 py-8 text-center text-slate-500">
-                    No invitations match the selected filter. Generate a secure check-in link
-                    above to begin.
+                    {browseAllInvitations && invPager.loading
+                      ? 'Loading invitations page from Cloud Firestore...'
+                      : 'No invitations match the selected filter. Generate a secure check-in link above to begin.'}
                   </td>
                 </tr>
               ) : (
@@ -548,6 +646,27 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
             </tbody>
           </table>
         </div>
+        {browseAllInvitations && loadInvitationsPage && (
+          <PaginationControls
+            pageNumber={invPager.pageNumber}
+            itemCountOnPage={invPager.items.length}
+            hasPrevious={invPager.hasPrevious}
+            hasNext={invPager.hasNext}
+            loading={invPager.loading}
+            error={invPager.error}
+            itemLabel="invitations"
+            note={
+              invFilter === 'All'
+                ? 'Sorted by creation date descending within each Firestore cursor page (page-local sorting).'
+                : invFilter === 'Expired'
+                ? 'Queries Created invitations across pages, then filters Expired entries on the current page (page-local).'
+                : `Status filter "${invFilter}" queries Cloud Firestore across pages and resets to Page 1 when changed. Creation-date sorting is page-local.`
+            }
+            onPrevious={() => void invPager.loadPrevious()}
+            onNext={() => void invPager.loadNext()}
+            onRetry={() => invPager.retry()}
+          />
+        )}
       </div>
 
       {/* Dedicated Doctor Review Section (Part D) */}
