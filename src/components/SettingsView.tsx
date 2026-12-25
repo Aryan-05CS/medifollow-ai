@@ -137,6 +137,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const clinicTimePreview = getClinicDateTimeParts(timezone);
 
   const handleAddQuestion = () => {
+    if (!isClinicOwner) return;
     const prompt = newQuestionPrompt.trim();
     if (!prompt) return;
     setQuestionnaire((prev) => [
@@ -153,18 +154,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleToggleQuestion = (id: string) => {
+    if (!isClinicOwner) return;
     setQuestionnaire((prev) =>
       prev.map((q) => (q.id === id ? { ...q, enabled: !q.enabled } : q))
     );
   };
 
   const handleUpdateQuestionPrompt = (id: string, prompt: string) => {
+    if (!isClinicOwner) return;
     setQuestionnaire((prev) =>
       prev.map((q) => (q.id === id ? { ...q, prompt } : q))
     );
   };
 
   const handleDeleteCustomQuestion = (id: string) => {
+    if (!isClinicOwner) return;
     setQuestionnaire((prev) => prev.filter((q) => q.id !== id));
   };
 
@@ -222,8 +226,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               type="text"
               value={clinicName}
+              disabled={!isClinicOwner}
               onChange={(e) => setClinicName(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
             />
           </div>
 
@@ -234,8 +239,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               type="text"
               value={clinicLocation}
+              disabled={!isClinicOwner}
               onChange={(e) => setClinicLocation(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
             />
           </div>
 
@@ -246,8 +252,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               type="text"
               value={clinicPhone}
+              disabled={!isClinicOwner}
               onChange={(e) => setClinicPhone(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
             />
           </div>
         </div>
@@ -284,8 +291,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="text"
                 value={doctorName}
+                disabled={!isClinicOwner}
                 onChange={(e) => setDoctorName(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
               />
             </div>
             <div>
@@ -293,8 +301,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="text"
                 value={doctorRole}
+                disabled={!isClinicOwner}
                 onChange={(e) => setDoctorRole(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
               />
             </div>
           </div>
@@ -307,8 +316,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="text"
                 value={doctorSpecialty}
+                disabled={!isClinicOwner}
                 onChange={(e) => setDoctorSpecialty(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
               />
             </div>
             <div>
@@ -318,8 +328,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="email"
                 value={doctorEmail}
+                disabled={!isClinicOwner}
                 onChange={(e) => setDoctorEmail(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
               />
             </div>
           </div>
@@ -483,19 +494,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="checkbox"
                 checked={q.enabled}
+                disabled={!isClinicOwner}
                 onChange={() => handleToggleQuestion(q.id)}
                 aria-label={`Enable question ${idx + 1}`}
-                className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 shrink-0"
+                className="h-4 w-4 rounded border-slate-300 text-teal-700 disabled:cursor-not-allowed focus:ring-teal-600 shrink-0"
               />
               <input
                 type="text"
                 value={q.prompt}
+                disabled={!isClinicOwner}
                 onChange={(e) => handleUpdateQuestionPrompt(q.id, e.target.value)}
-                className={`flex-1 px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-teal-600 ${
-                  q.enabled ? 'text-slate-900 bg-white' : 'text-slate-400 bg-slate-50'
+                className={`flex-1 px-2.5 py-1.5 text-xs border border-slate-200 rounded-md disabled:cursor-not-allowed focus:outline-none focus:border-teal-600 ${
+                  q.enabled && isClinicOwner ? 'text-slate-900 bg-white' : 'text-slate-500 bg-slate-50'
                 }`}
               />
-              {q.fieldKey === 'custom' && (
+              {q.fieldKey === 'custom' && isClinicOwner && (
                 <button
                   type="button"
                   onClick={() => handleDeleteCustomQuestion(q.id)}
@@ -509,23 +522,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ))}
         </div>
 
-        <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-          <input
-            type="text"
-            value={newQuestionPrompt}
-            onChange={(e) => setNewQuestionPrompt(e.target.value)}
-            placeholder="Add a custom coordination question (e.g., Do you need lab requisition forms?)..."
-            className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
-          />
-          <button
-            type="button"
-            onClick={handleAddQuestion}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Question</span>
-          </button>
-        </div>
+        {isClinicOwner && (
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            <input
+              type="text"
+              value={newQuestionPrompt}
+              onChange={(e) => setNewQuestionPrompt(e.target.value)}
+              placeholder="Add a custom coordination question (e.g., Do you need lab requisition forms?)..."
+              className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+            />
+            <button
+              type="button"
+              onClick={handleAddQuestion}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Question</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Cloud Firestore Workspace Info */}

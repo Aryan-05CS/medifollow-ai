@@ -18,6 +18,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -2863,12 +2864,30 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       getDoc(doc(clinicianDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs', HISTORICAL_LOG_ID))
     );
     await assertSucceeds(
+      getDocs(
+        query(
+          collection(clinicianDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs'),
+          where('clinicId', '==', CLINIC_A),
+          limit(10)
+        )
+      )
+    );
+    await assertFails(
       getDocs(query(collection(clinicianDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs'), limit(10)))
     );
 
     // 2. Non-members (Clinic B member and unauthenticated) cannot read Clinic A's reminderDeliveryLogs
     await assertFails(
       getDoc(doc(dbB, 'clinics', CLINIC_A, 'reminderDeliveryLogs', HISTORICAL_LOG_ID))
+    );
+    await assertFails(
+      getDocs(
+        query(
+          collection(dbB, 'clinics', CLINIC_A, 'reminderDeliveryLogs'),
+          where('clinicId', '==', CLINIC_A),
+          limit(10)
+        )
+      )
     );
     await assertFails(
       getDocs(query(collection(dbB, 'clinics', CLINIC_A, 'reminderDeliveryLogs'), limit(10)))
@@ -3232,10 +3251,268 @@ describe('MediFollow AI Firestore Security Rules (Emulator Suite)', () => {
       deleteDoc(doc(dbA, 'clinics', CLINIC_A, 'appointments', 'APT-10A-DONE'))
     );
   });
+
+  it('Phase 11.3A: Validates every element of staffDoctors, clinic questionnaire, and portal questionnaire snapshots', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const dbA = ctxA.firestore();
+
+    const validDoctor = (idx: number) => ({
+      id: `DR-${idx + 1}`,
+      name: `Dr. Test Doctor ${idx + 1}`,
+      role: 'Physician',
+      specialty: 'Follow-Up Care',
+      email: `dr${idx + 1}@example.org`,
+    });
+
+    const validQuestion = (idx: number) => ({
+      id: `Q-${idx + 1}`,
+      prompt: `Follow-up question ${idx + 1}?`,
+      fieldKey: 'feeling',
+      enabled: true,
+      required: false,
+    });
+
+    // Valid multi-element staffDoctors and questionnaire update succeeds
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        staffDoctors: [validDoctor(0), validDoctor(1), validDoctor(2)],
+        questionnaire: [validQuestion(0), validQuestion(1)],
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Invalid staffDoctors at index 0 fails
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        staffDoctors: [{ ...validDoctor(0), name: '' }, validDoctor(1)],
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Invalid staffDoctors at later index [1] fails
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        staffDoctors: [validDoctor(0), { ...validDoctor(1), extraField: 'unexpected' }],
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Empty or oversized (16) staffDoctors fails
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        staffDoctors: [],
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        staffDoctors: Array.from({ length: 16 }, (_, i) => validDoctor(i)),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Invalid clinic questionnaire at later index [1] fails
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        questionnaire: [validQuestion(0), { ...validQuestion(1), fieldKey: 'invalid_key' }],
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Empty or oversized (16) clinic questionnaire fails
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        questionnaire: [],
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbA, 'clinics', CLINIC_A), {
+        questionnaire: Array.from({ length: 16 }, (_, i) => validQuestion(i)),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Seed patient & appointment for portal questionnaire snapshot checks
+    await assertSucceeds(
+      setDoc(
+        doc(dbA, 'clinics', CLINIC_A, 'patients', 'MF-113-PAT'),
+        buildPatientPayload(CLINIC_A, 'MF-113-PAT', USER_A_UID)
+      )
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(dbA, 'clinics', CLINIC_A, 'appointments', 'APT-113-1'),
+        buildAppointmentPayload(CLINIC_A, 'APT-113-1', 'MF-113-PAT', USER_A_UID)
+      )
+    );
+
+    // Invalid portal questionnaire snapshot at index [4] (5th item) fails
+    const badTokenHash = sha256Hex('phase-11-3-bad-portal-questionnaire');
+    const expiresAt = Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const { publicInvite, privateInvitation } = buildPortalInvitePayloads({
+      clinicId: CLINIC_A,
+      invitationId: 'INV-113-BAD',
+      patientId: 'MF-113-PAT',
+      appointmentId: 'APT-113-1',
+      tokenHash: badTokenHash,
+      createdByUid: USER_A_UID,
+      expiresAt,
+    });
+    const invalidSnapshot = [
+      ...FIXED_PORTAL_QUESTIONS.slice(0, 4),
+      { ...FIXED_PORTAL_QUESTIONS[4], prompt: '' },
+    ];
+    const badBatch = writeBatch(dbA);
+    badBatch.set(doc(dbA, 'portalPublicInvites', badTokenHash), {
+      ...publicInvite,
+      questionnaire: invalidSnapshot,
+    });
+    badBatch.set(doc(dbA, 'clinics', CLINIC_A, 'portalInvitations', 'INV-113-BAD'), {
+      ...privateInvitation,
+      questionnaire: invalidSnapshot,
+    });
+    await assertFails(badBatch.commit());
+
+    // Oversized (6) portal questionnaire snapshot fails
+    const oversizedTokenHash = sha256Hex('phase-11-3-oversized-portal-questionnaire');
+    const { publicInvite: overPub, privateInvitation: overPriv } = buildPortalInvitePayloads({
+      clinicId: CLINIC_A,
+      invitationId: 'INV-113-OVER',
+      patientId: 'MF-113-PAT',
+      appointmentId: 'APT-113-1',
+      tokenHash: oversizedTokenHash,
+      createdByUid: USER_A_UID,
+      expiresAt,
+    });
+    const oversizedSnapshot = [
+      ...FIXED_PORTAL_QUESTIONS,
+      {
+        id: 'PQ-06',
+        prompt: 'Extra unauthorized question?',
+        fieldKey: 'additionalNotes',
+        required: false,
+      },
+    ];
+    const overBatch = writeBatch(dbA);
+    overBatch.set(doc(dbA, 'portalPublicInvites', oversizedTokenHash), {
+      ...overPub,
+      questionnaire: oversizedSnapshot,
+    });
+    overBatch.set(doc(dbA, 'clinics', CLINIC_A, 'portalInvitations', 'INV-113-OVER'), {
+      ...overPriv,
+      questionnaire: oversizedSnapshot,
+    });
+    await assertFails(overBatch.commit());
+  });
+
+  it('Phase 11.3B: Enforces clinicId match on reminderDeliveryLogs get and list and blocks cross-clinic access', async () => {
+    const ctxA = await seedClinicWithOwner(USER_A_UID, 'alpha@example.org', CLINIC_A);
+    const ctxB = await seedClinicWithOwner(USER_B_UID, 'beta@example.org', CLINIC_B);
+    const dbA = ctxA.firestore();
+    const dbB = ctxB.firestore();
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const adminDb = context.firestore();
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs', 'log-valid-a'), {
+        clinicId: CLINIC_A,
+        appointmentId: 'apt-a-1',
+        patientId: 'MF-A-1',
+        channel: 'email',
+        status: 'failed',
+        success: false,
+        providerReference: 'mock-valid-a',
+        deliveredAt: serverTimestamp(),
+        dispatchedByUid: USER_A_UID,
+        createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 20, 10, 0, 0)),
+      });
+      await setDoc(doc(adminDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs', 'log-mismatch-b'), {
+        clinicId: CLINIC_B,
+        appointmentId: 'apt-b-1',
+        patientId: 'MF-B-1',
+        channel: 'email',
+        status: 'failed',
+        success: false,
+        providerReference: 'mock-mismatch-b',
+        deliveredAt: serverTimestamp(),
+        dispatchedByUid: USER_B_UID,
+        createdAt: Timestamp.fromMillis(Date.UTC(2026, 11, 20, 11, 0, 0)),
+      });
+    });
+
+    // Clinic A owner can get valid Clinic A log
+    await assertSucceeds(
+      getDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryLogs', 'log-valid-a'))
+    );
+
+    // Clinic A owner CANNOT get a log inside Clinic A path whose clinicId field belongs to Clinic B
+    await assertFails(
+      getDoc(doc(dbA, 'clinics', CLINIC_A, 'reminderDeliveryLogs', 'log-mismatch-b'))
+    );
+
+    // Clinic A owner CAN list Clinic A logs with explicit clinicId == CLINIC_A filter and createdAt DESC ordering
+    const validListSnap = await assertSucceeds(
+      getDocs(
+        query(
+          collection(dbA, 'clinics', CLINIC_A, 'reminderDeliveryLogs'),
+          where('clinicId', '==', CLINIC_A),
+          orderBy('createdAt', 'desc'),
+          limit(10)
+        )
+      )
+    );
+    assert.deepEqual(
+      validListSnap.docs.map((d) => d.id),
+      ['log-valid-a']
+    );
+
+    // Clinic A owner CANNOT list without clinicId filter or with mismatched clinicId filter
+    await assertFails(
+      getDocs(
+        query(
+          collection(dbA, 'clinics', CLINIC_A, 'reminderDeliveryLogs'),
+          orderBy('createdAt', 'desc'),
+          limit(10)
+        )
+      )
+    );
+    await assertFails(
+      getDocs(
+        query(
+          collection(dbA, 'clinics', CLINIC_A, 'reminderDeliveryLogs'),
+          where('clinicId', '==', CLINIC_B),
+          limit(10)
+        )
+      )
+    );
+
+    // Clinic B owner cannot get or list Clinic A reminderDeliveryLogs (filtered or unfiltered)
+    await assertFails(
+      getDoc(doc(dbB, 'clinics', CLINIC_A, 'reminderDeliveryLogs', 'log-valid-a'))
+    );
+    await assertFails(
+      getDocs(
+        query(
+          collection(dbB, 'clinics', CLINIC_A, 'reminderDeliveryLogs'),
+          where('clinicId', '==', CLINIC_A),
+          limit(10)
+        )
+      )
+    );
+    await assertFails(
+      getDocs(query(collection(dbB, 'clinics', CLINIC_A, 'reminderDeliveryLogs'), limit(10)))
+    );
+
+    // Unauthenticated caller cannot list Clinic A reminderDeliveryLogs
+    await assertFails(
+      getDocs(
+        query(
+          collection(unauthDb, 'clinics', CLINIC_A, 'reminderDeliveryLogs'),
+          where('clinicId', '==', CLINIC_A),
+          limit(10)
+        )
+      )
+    );
+  });
 });
-
-
-
-
-
-

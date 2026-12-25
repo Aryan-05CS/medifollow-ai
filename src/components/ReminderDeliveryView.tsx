@@ -21,6 +21,7 @@ import {
 
 interface ReminderDeliveryViewProps {
   clinicId: string;
+  isClinicOwner?: boolean;
 }
 
 export interface DeliveryLogItem {
@@ -120,8 +121,27 @@ export function getReservationBadgeInfo(res: ReservationItem): {
   };
 }
 
+export const SUPPORTED_MOCK_DISPATCH_CHANNELS = ['email', 'sms'] as const;
+export const HISTORICAL_ONLY_FILTER_CHANNELS = ['push', 'whatsapp'] as const;
+
+export function computeReminderDeliveryMetrics(items: DeliveryLogItem[]) {
+  const total = items.length;
+  const successful = items.filter(
+    (item) => item.success || item.status === 'delivered' || item.status === 'simulated'
+  ).length;
+  const failed = items.filter((item) => !item.success && item.status === 'failed').length;
+  const uncertain = items.filter((item) => item.status === 'outcome_unknown').length;
+  const simulated = items.filter((item) => item.status === 'simulated').length;
+  return { total, successful, failed, uncertain, simulated };
+}
+
+export function getReminderChannelFilterNotice(): string {
+  return 'Mock dispatch supports email and SMS only (no external messages are sent). Push and WhatsApp are not supported for dispatch and remain selectable below strictly for filtering historical logs.';
+}
+
 export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
   clinicId,
+  isClinicOwner = false,
 }) => {
   const [logs, setLogs] = useState<DeliveryLogItem[]>([]);
   const [attempts, setAttempts] = useState<DeliveryLogItem[]>([]);
@@ -315,16 +335,10 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
     return hasNeedsAttention ? reservations : [];
   }, [reservations]);
 
-  const metrics = useMemo(() => {
-    const total = combinedItems.length;
-    const successful = combinedItems.filter(
-      (item) => item.success || item.status === 'delivered' || item.status === 'simulated'
-    ).length;
-    const failed = combinedItems.filter((item) => !item.success && item.status === 'failed').length;
-    const uncertain = combinedItems.filter((item) => item.status === 'outcome_unknown').length;
-    const simulated = combinedItems.filter((item) => item.status === 'simulated').length;
-    return { total, successful, failed, uncertain, simulated };
-  }, [combinedItems]);
+  const metrics = useMemo(
+    () => computeReminderDeliveryMetrics(combinedItems),
+    [combinedItems]
+  );
 
   const filteredItems = useMemo(() => {
     return combinedItems.filter((item) => {
@@ -553,7 +567,7 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
             Mock-Only Delivery (No External Message Sent) & Server-Authoritative In-Memory Trust Boundary
           </p>
           <p className="text-amber-800 leading-relaxed">
-            This environment uses <span className="font-semibold">MockReminderAdapter</span> only (no real email, SMS, WhatsApp, or push providers are connected). Direct client writes to Firestore delivery logs, retry attempts, and reservations are denied by security rules; existing historical logs remain read-only in Firestore, while new mock dispatches, retry reservations, and retry attempts are held in bounded single-process server memory and are lost on server restart or across multiple instances.
+            This environment uses <span className="font-semibold">MockReminderAdapter</span> only (no real email, SMS, WhatsApp, or push providers are connected). Only <span className="font-semibold">email</span> and <span className="font-semibold">SMS</span> mock dispatch channels are supported; push and WhatsApp dispatch are not supported. Direct client writes to Firestore delivery logs, retry attempts, and reservations are denied by security rules; existing historical logs remain read-only in Firestore, while new mock dispatches, retry reservations, and retry attempts are held in bounded single-process server memory and are lost on server restart or across multiple instances.
           </p>
           <p className="text-amber-900 font-medium flex items-center gap-1.5">
             <Info className="w-3.5 h-3.5 text-amber-700 shrink-0" />
@@ -587,11 +601,30 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
         </div>
       )}
 
+      {/* Partial Metrics Notice when additional historical pages exist */}
+      {hasMoreHistorical && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 px-4 py-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="leading-relaxed">
+            <span className="font-semibold">Partial delivery counts shown:</span> More historical
+            Firestore delivery logs exist beyond the currently loaded records. Summary counts and
+            filters below reflect only the loaded page items, not lifetime totals. Use{' '}
+            <span className="font-medium">Load Older Historical Logs</span> below to inspect
+            additional records.
+          </p>
+        </div>
+      )}
+
       {/* Summary Metrics Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl p-5 border border-slate-200 shadow-xs flex items-center justify-between">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Total Records</p>
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              {hasMoreHistorical ? 'Loaded Records' : 'Total Loaded'}
+            </p>
             <p className="text-2xl font-bold text-slate-900 mt-1">{metrics.total}</p>
           </div>
           <div className="p-3 bg-indigo-50 text-indigo-600 rounded-xl">
@@ -681,14 +714,20 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
                   </div>
                   <div className="shrink-0">
                     {canResolve ? (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenResolveModal(resItem)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 text-white rounded-lg text-xs font-medium hover:bg-amber-700 transition shadow-xs"
-                      >
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                        Resolve Stale / Interrupted
-                      </button>
+                      isClinicOwner ? (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenResolveModal(resItem)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 text-white rounded-lg text-xs font-medium hover:bg-amber-700 transition shadow-xs"
+                        >
+                          <ShieldAlert className="w-3.5 h-3.5" />
+                          Resolve Stale / Interrupted
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-500 font-medium">
+                          Clinic Owner Only
+                        </span>
+                      )
                     ) : (
                       <span className="text-xs text-slate-500 font-medium">
                         {resItem.status === 'completed'
@@ -721,21 +760,26 @@ export const ReminderDeliveryView: React.FC<ReminderDeliveryViewProps> = ({
             <option value="Delivered">Delivered</option>
           </select>
         </div>
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <span className="text-sm font-medium text-slate-700">Channel:</span>
-          <select
-            value={channelFilter}
-            onChange={(e) => setChannelFilter(e.target.value)}
-            className="px-3 py-1.5 border border-slate-300 rounded-lg text-sm text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          >
-            <option value="All">All Channels</option>
-            <option value="email">Email</option>
-            <option value="sms">SMS</option>
-            <option value="push">Push</option>
-            <option value="whatsapp">WhatsApp</option>
-          </select>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium text-slate-700">Channel:</span>
+            <select
+              value={channelFilter}
+              onChange={(e) => setChannelFilter(e.target.value)}
+              className="px-3 py-1.5 border border-slate-300 rounded-lg text-sm text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="All">All Channels</option>
+              <option value="email">Email (mock dispatch supported)</option>
+              <option value="sms">SMS (mock dispatch supported)</option>
+              <option value="push">Push (historical logs only — dispatch unsupported)</option>
+              <option value="whatsapp">WhatsApp (historical logs only — dispatch unsupported)</option>
+            </select>
+          </div>
         </div>
       </div>
+      <p className="text-[11px] text-slate-500 -mt-3 px-1">
+        {getReminderChannelFilterNotice()}
+      </p>
 
       {/* Delivery History Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">

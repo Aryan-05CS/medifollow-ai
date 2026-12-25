@@ -2627,6 +2627,9 @@ export default function App() {
                   clinicTimezone={resolvedClinicTimezone}
                   todayIso={clinicTodayIso}
                   initialFilter={trackingFilter}
+                  patientsTruncated={patientPagination.hasMore}
+                  appointmentsTruncated={appointmentsTruncated}
+                  checkInsTruncated={checkInsTruncated}
                   onSelectPatient={handleSelectPatient}
                   onScheduleForPatient={handleScheduleForPatient}
                   onUpdatePatientStatus={handleUpdatePatientStatus}
@@ -2665,6 +2668,7 @@ export default function App() {
               {activeModule === 'reminder-delivery' && (
                 <ReminderDeliveryView
                   clinicId={userProfile.clinicId}
+                  isClinicOwner={isClinicOwner}
                 />
               )}
 

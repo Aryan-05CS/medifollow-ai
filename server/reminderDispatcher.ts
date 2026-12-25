@@ -649,6 +649,13 @@ export class InMemoryRetryManager {
         'Completed reservations cannot be resolved as stale or interrupted.'
       );
     }
+    if (existing.status === 'stale' || (existing.status === 'interrupted' && existing.resolvedByUid)) {
+      throw new PortalServiceError(
+        409,
+        'RESERVATION_ALREADY_RESOLVED',
+        'This reservation has already been resolved.'
+      );
+    }
     existing.status = resolution;
     existing.resolvedByUid = resolvedByUid;
     existing.resolvedAt = new Date().toISOString();
@@ -1373,16 +1380,17 @@ export async function listClinicReminderLogs(
     const queryRows = await restClient.runQuery({
       parentPath: `clinics/${clinicId}`,
       collectionId: 'reminderDeliveryLogs',
-      filters: [],
+      filters: [{ fieldPath: 'clinicId', op: 'EQUAL', value: clinicId }],
       orderBy: [{ fieldPath: 'createdAt', direction: 'DESCENDING' }],
       ...(decodedCursor ? { startAfter: [decodedCursor.createdAt] } : {}),
       limit: pageSize + 1,
       idToken: options.idToken,
     });
 
+    const clinicScopedRows = queryRows.filter((doc) => doc.data?.clinicId === clinicId);
     const filteredRows = decodedCursor
-      ? queryRows.filter((doc) => doc.id !== decodedCursor.lastId)
-      : queryRows;
+      ? clinicScopedRows.filter((doc) => doc.id !== decodedCursor.lastId)
+      : clinicScopedRows;
 
     if (filteredRows.length > pageSize) {
       hasMore = true;
@@ -2031,6 +2039,51 @@ export async function resolveStaleReservation(
     options.idToken,
     'Active clinic membership is required to resolve reservations.'
   );
+
+  let clinicDoc;
+  try {
+    clinicDoc = await restClient.getDocument<{ clinicId?: string; ownerUid?: string }>(
+      `clinics/${clinicId}`,
+      options.idToken
+    );
+  } catch (err) {
+    if (err instanceof FirestoreRestError) {
+      if (err.firestoreStatus === 'UNAUTHENTICATED') {
+        throw new PortalServiceError(
+          401,
+          'UNAUTHENTICATED',
+          'Valid Firebase authentication token is required.'
+        );
+      }
+      if (err.firestoreStatus === 'PERMISSION_DENIED') {
+        throw new PortalServiceError(
+          403,
+          'FORBIDDEN_CLINIC_OWNER',
+          'Only the clinic owner can resolve stale or interrupted reminder reservations.'
+        );
+      }
+      if (err.firestoreStatus === 'DEADLINE_EXCEEDED' || err.firestoreStatus === 'UNAVAILABLE') {
+        throw new PortalServiceError(
+          503,
+          'SERVICE_UNAVAILABLE',
+          'Clinic ownership verification service is temporarily unavailable. Please try again shortly.'
+        );
+      }
+    }
+    throw err;
+  }
+
+  if (
+    !clinicDoc ||
+    (clinicDoc.data.clinicId !== undefined && clinicDoc.data.clinicId !== clinicId) ||
+    clinicDoc.data.ownerUid !== options.uid
+  ) {
+    throw new PortalServiceError(
+      403,
+      'FORBIDDEN_CLINIC_OWNER',
+      'Only the clinic owner can resolve stale or interrupted reminder reservations.'
+    );
+  }
 
   if (options.resolution !== 'stale' && options.resolution !== 'interrupted') {
     throw new PortalServiceError(

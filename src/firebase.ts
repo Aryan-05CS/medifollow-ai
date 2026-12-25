@@ -133,18 +133,55 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  code?: string;
   operationType: OperationType;
   path: string | null;
   authInfo: {
-    userId?: string | null;
-    email?: string | null;
+    isAuthenticated: boolean;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
+  };
+}
+
+export function sanitizeErrorText(raw: string, maxLength = 240): string {
+  return raw
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\b/g, '[REDACTED_TOKEN]')
+    .replace(
+      /\b(password|passcode|refresh[_-]?token|id[_-]?token|access[_-]?token|api[_-]?key|authorization|secret)\s*([:=])\s*[^\s,;]+/gi,
+      '$1$2[REDACTED]'
+    )
+    .replace(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
+    .replace(/(?:\+?\d[\d\s\-()]{7,}\d)/g, '[REDACTED_PHONE]')
+    .split(/\r?\n/)[0]
+    .trim()
+    .slice(0, maxLength);
+}
+
+export function buildSafeFirestoreErrorInfo(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+  user: { emailVerified?: boolean | null; isAnonymous?: boolean | null } | null
+): FirestoreErrorInfo {
+  const rawMessage = error instanceof Error ? error.message : String(error ?? 'Unknown error');
+  const rawCode =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const safeCode = /^[a-zA-Z0-9_/-]{1,64}$/.test(rawCode) ? rawCode : undefined;
+  const safePath = typeof path === 'string' ? sanitizeErrorText(path, 160) : null;
+
+  return {
+    error: sanitizeErrorText(rawMessage) || 'Firestore operation failed.',
+    ...(safeCode ? { code: safeCode } : {}),
+    authInfo: {
+      isAuthenticated: Boolean(user),
+      emailVerified: user?.emailVerified ?? null,
+      isAnonymous: user?.isAnonymous ?? null,
+    },
+    operationType,
+    path: safePath,
   };
 }
 
@@ -153,24 +190,18 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+  const errInfo = buildSafeFirestoreErrorInfo(
+    error,
     operationType,
     path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+    auth.currentUser
+      ? {
+          emailVerified: auth.currentUser.emailVerified,
+          isAnonymous: auth.currentUser.isAnonymous,
+        }
+      : null
+  );
+  console.error('Firestore Error:', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 

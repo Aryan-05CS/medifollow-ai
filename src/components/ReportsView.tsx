@@ -1,9 +1,146 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Download, Eye, Printer } from 'lucide-react';
 import { Appointment, CheckInSubmission, Patient, StaffDoctor } from '../types';
+import {
+  isAppointmentDueToday,
+  isAppointmentMissed,
+  isAppointmentOverdue,
+  isAppointmentUpcoming,
+} from '../utils/followUpTracking';
 import { getClinicTodayIso } from '../utils/reminderPreferences';
 import { escapeCsvCell } from '../utils/sanitization';
 import { StatusIndicator } from './StatusIndicator';
+
+export type ReportCheckInScope = 'clinic-wide' | 'doctor-filtered' | 'clinic-wide-fallback';
+
+export interface ReportMetrics {
+  filteredAppointments: Appointment[];
+  filteredPatients: Patient[];
+  completed: number;
+  overdue: number;
+  upcoming: number;
+  missed: number;
+  totalTrackable: number;
+  completionRate: number;
+  scopedCheckIns: CheckInSubmission[];
+  reviewedCheckIns: number;
+  awaitingCheckIns: number;
+  checkInScope: ReportCheckInScope;
+  checkInScopeLabel: string;
+  unlinkedCheckInCount: number;
+}
+
+export function computeReportMetrics(params: {
+  patients: Patient[];
+  appointments: Appointment[];
+  checkIns: CheckInSubmission[];
+  doctorFilter: string;
+  todayIso: string;
+}): ReportMetrics {
+  const { patients, appointments, checkIns, doctorFilter, todayIso } = params;
+  const isAllDoctors = doctorFilter === 'All';
+
+  const filteredAppointments = isAllDoctors
+    ? appointments
+    : appointments.filter((a) => a.doctorName === doctorFilter);
+
+  const filteredPatients = isAllDoctors
+    ? patients
+    : patients.filter((p) => p.assignedDoctorName === doctorFilter);
+
+  // Partition appointment metrics into mutually exclusive buckets aligned with followUpTracking.ts
+  let completed = 0;
+  let overdue = 0;
+  let upcoming = 0;
+  let missed = 0;
+
+  for (const apt of filteredAppointments) {
+    if (apt.status === 'Completed') {
+      completed += 1;
+    } else if (isAppointmentOverdue(apt, todayIso)) {
+      overdue += 1;
+    } else if (isAppointmentUpcoming(apt, todayIso) || isAppointmentDueToday(apt, todayIso)) {
+      upcoming += 1;
+    } else if (isAppointmentMissed(apt)) {
+      missed += 1;
+    }
+  }
+
+  const totalTrackable = completed + overdue + upcoming;
+  const completionRate =
+    completed + overdue > 0 ? Math.round((completed / (completed + overdue)) * 100) : 0;
+
+  const patientDoctorById = new Map<string, string>();
+  for (const patient of patients) {
+    const docName = patient.assignedDoctorName?.trim();
+    if (docName) {
+      patientDoctorById.set(patient.id, docName);
+    }
+  }
+
+  const appointmentDoctorById = new Map<string, string>();
+  for (const apt of appointments) {
+    const docName = apt.doctorName?.trim();
+    if (docName) {
+      appointmentDoctorById.set(apt.id, docName);
+    }
+  }
+
+  let scopedCheckIns: CheckInSubmission[] = checkIns;
+  let checkInScope: ReportCheckInScope = 'clinic-wide';
+  let checkInScopeLabel = 'Clinic-wide';
+  let unlinkedCheckInCount = 0;
+
+  if (!isAllDoctors) {
+    const matched: CheckInSubmission[] = [];
+    for (const checkIn of checkIns) {
+      const resolvedDoctor =
+        checkIn.doctorName?.trim() ||
+        (checkIn.appointmentId ? appointmentDoctorById.get(checkIn.appointmentId) : undefined) ||
+        patientDoctorById.get(checkIn.patientId) ||
+        null;
+
+      if (!resolvedDoctor) {
+        unlinkedCheckInCount += 1;
+      } else if (resolvedDoctor === doctorFilter) {
+        matched.push(checkIn);
+      }
+    }
+
+    if (unlinkedCheckInCount > 0) {
+      // Do not silently drop unlinked check-ins or mislabel partial counts as doctor-filtered.
+      scopedCheckIns = checkIns;
+      checkInScope = 'clinic-wide-fallback';
+      checkInScopeLabel = 'Clinic-wide (doctor link unavailable for some check-ins)';
+    } else {
+      scopedCheckIns = matched;
+      checkInScope = 'doctor-filtered';
+      checkInScopeLabel = `Scoped to ${doctorFilter}`;
+    }
+  }
+
+  const reviewedCheckIns = scopedCheckIns.filter((c) => c.reviewStatus === 'Reviewed').length;
+  const awaitingCheckIns = scopedCheckIns.filter(
+    (c) => c.reviewStatus === 'Awaiting Clinic Review'
+  ).length;
+
+  return {
+    filteredAppointments,
+    filteredPatients,
+    completed,
+    overdue,
+    upcoming,
+    missed,
+    totalTrackable,
+    completionRate,
+    scopedCheckIns,
+    reviewedCheckIns,
+    awaitingCheckIns,
+    checkInScope,
+    checkInScopeLabel,
+    unlinkedCheckInCount,
+  };
+}
 
 interface ReportsViewProps {
   clinicName: string;
@@ -34,27 +171,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [doctorFilter, setDoctorFilter] = useState<string>('All');
   const [showPrintPreview, setShowPrintPreview] = useState(false);
 
-  const filteredAppointments = useMemo(() => {
-    if (doctorFilter === 'All') return appointments;
-    return appointments.filter((a) => a.doctorName === doctorFilter);
-  }, [appointments, doctorFilter]);
-
-  const filteredPatients = useMemo(() => {
-    if (doctorFilter === 'All') return patients;
-    return patients.filter((p) => p.assignedDoctorName === doctorFilter);
-  }, [patients, doctorFilter]);
-
-  const completed = filteredAppointments.filter((a) => a.status === 'Completed').length;
-  const overdue = filteredAppointments.filter((a) => a.status === 'Overdue').length;
-  const upcoming = filteredAppointments.filter((a) => a.status === 'Scheduled').length;
-  const totalTrackable = completed + overdue + upcoming;
-  const completionRate =
-    completed + overdue > 0 ? Math.round((completed / (completed + overdue)) * 100) : 0;
-
-  const reviewedCheckIns = checkIns.filter((c) => c.reviewStatus === 'Reviewed').length;
-  const awaitingCheckIns = checkIns.filter(
-    (c) => c.reviewStatus === 'Awaiting Clinic Review'
-  ).length;
+  const {
+    filteredPatients,
+    completed,
+    overdue,
+    upcoming,
+    missed,
+    totalTrackable,
+    completionRate,
+    scopedCheckIns,
+    reviewedCheckIns,
+    awaitingCheckIns,
+    checkInScope,
+    checkInScopeLabel,
+  } = useMemo(
+    () =>
+      computeReportMetrics({
+        patients,
+        appointments,
+        checkIns,
+        doctorFilter,
+        todayIso: activeTodayIso,
+      }),
+    [patients, appointments, checkIns, doctorFilter, activeTodayIso]
+  );
 
   const handleExportCsv = () => {
     const headers = [
@@ -171,12 +311,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             />
           </div>
           <div className="text-xs text-slate-500 mt-2 tabular-nums">
-            {completed} completed vs. {overdue} missed/overdue
+            {completed} completed vs. {overdue} overdue
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">Missed / Overdue Visits</div>
+          <div className="text-xs font-medium text-slate-500">Overdue Visits</div>
           <div className="text-2xl font-bold font-display tabular-nums text-rose-700 mt-2">
             {overdue}
           </div>
@@ -188,11 +328,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               }}
             />
           </div>
-          <div className="text-xs text-slate-500 mt-2">Flagged for staff outreach</div>
+          <div className="text-xs text-slate-500 mt-2 tabular-nums">
+            Past-due or marked overdue{missed > 0 ? ` · ${missed} missed` : ''}
+          </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">Upcoming Visits</div>
+          <div className="text-xs font-medium text-slate-500">Upcoming / Due Today</div>
           <div className="text-2xl font-bold font-display tabular-nums text-teal-700 mt-2">
             {upcoming}
           </div>
@@ -204,17 +346,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               }}
             />
           </div>
-          <div className="text-xs text-slate-500 mt-2">Scheduled across clinic calendar</div>
+          <div className="text-xs text-slate-500 mt-2">Scheduled today or later</div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500">Patient Check-In Status</div>
           <div className="text-2xl font-bold font-display tabular-nums text-navy-900 mt-2">
-            {checkIns.length}
+            {scopedCheckIns.length}
           </div>
           <div className="text-xs text-slate-600 mt-3 space-y-1 tabular-nums">
             <div>Reviewed by staff: {reviewedCheckIns}</div>
             <div>Awaiting review: {awaitingCheckIns}</div>
+            <div
+              className={`pt-0.5 text-[11px] ${
+                checkInScope === 'clinic-wide-fallback' ? 'text-amber-800 font-medium' : 'text-slate-500'
+              }`}
+            >
+              {checkInScopeLabel}
+            </div>
           </div>
         </div>
       </div>

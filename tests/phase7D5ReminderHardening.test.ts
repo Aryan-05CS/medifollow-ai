@@ -452,7 +452,11 @@ describe('Phase 7D.5: Starter-Tier Reminder Security and Workflow Hardening', ()
           status: 200,
           body: {
             name: call.url,
-            fields: { clinicId: { stringValue: 'clinic-1' }, clinicName: { stringValue: 'Clinic 1' } },
+            fields: {
+              clinicId: { stringValue: 'clinic-1' },
+              clinicName: { stringValue: 'Clinic 1' },
+              ownerUid: { stringValue: 'clinician-uid-1' },
+            },
           },
         };
       }

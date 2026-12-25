@@ -231,14 +231,25 @@ describe('Phase 7D.7: Starter-Tier Reminder Reliability and Validation Hardening
       }
       if (call.url.includes(':runQuery')) {
         const sq = (call.body as any).structuredQuery;
+        assert.deepEqual(sq.where, {
+          fieldFilter: {
+            field: { fieldPath: 'clinicId' },
+            op: 'EQUAL',
+            value: { stringValue: 'clinic-1' },
+          },
+        });
         assert.deepEqual(sq.orderBy, [
           { field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' },
         ]);
+        const clinicFilterValue: string | undefined = sq.where?.fieldFilter?.value?.stringValue;
+        const clinicFiltered = clinicFilterValue
+          ? allHistoricalDocs.filter((d) => d.fields.clinicId.stringValue === clinicFilterValue)
+          : allHistoricalDocs;
         const limit = Number(sq.limit ?? 100);
         const startAfterCreatedAt: string | undefined = sq.startAt?.values?.[0]?.timestampValue ?? sq.startAt?.values?.[0]?.stringValue;
         const filtered = startAfterCreatedAt
-          ? allHistoricalDocs.filter((d) => d.createdAt < startAfterCreatedAt)
-          : allHistoricalDocs;
+          ? clinicFiltered.filter((d) => d.createdAt < startAfterCreatedAt)
+          : clinicFiltered;
         return {
           status: 200,
           body: filtered.slice(0, limit).map((d) => ({

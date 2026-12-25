@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarPlus,
   CheckCircle2,
   Clock,
@@ -38,6 +39,9 @@ interface FollowUpTrackingViewProps {
   clinicTimezone?: string;
   todayIso?: string;
   initialFilter?: TrackingFilter;
+  patientsTruncated?: boolean;
+  appointmentsTruncated?: boolean;
+  checkInsTruncated?: boolean;
   onSelectPatient: (patientId: string) => void;
   onScheduleForPatient: (patientId: string) => void;
   onUpdatePatientStatus: (patientId: string, status: FollowUpStatus) => void;
@@ -67,6 +71,9 @@ export const FollowUpTrackingView: React.FC<FollowUpTrackingViewProps> = ({
   clinicTimezone,
   todayIso,
   initialFilter = 'All',
+  patientsTruncated = false,
+  appointmentsTruncated = false,
+  checkInsTruncated = false,
   onSelectPatient,
   onScheduleForPatient,
   onUpdatePatientStatus,
@@ -124,8 +131,30 @@ export const FollowUpTrackingView: React.FC<FollowUpTrackingViewProps> = ({
     });
   }, [patients, appointments, statusFilter, doctorFilter, searchQuery, activeTodayIso]);
 
+  const truncatedSources = [
+    patientsTruncated ? 'patients' : null,
+    appointmentsTruncated ? 'appointments' : null,
+    checkInsTruncated ? 'check-ins' : null,
+  ].filter(Boolean) as string[];
+
   return (
     <div className="space-y-5">
+      {truncatedSources.length > 0 && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 px-4 py-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="leading-relaxed">
+            <span className="font-semibold">Partial tracking totals:</span> Category counts and
+            displayed rows reflect only the currently loaded Firestore records (
+            {truncatedSources.join(', ')} exceed the live loaded window). These figures are not
+            complete clinic-wide totals—load additional records in the corresponding list view to
+            inspect all items.
+          </p>
+        </div>
+      )}
+
       {/* Status Category Tabs + Search/Doctor Filter */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 shadow-xs">
         <div className="flex flex-wrap items-center gap-1.5">

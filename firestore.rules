@@ -162,6 +162,27 @@ service cloud.firestore {
         && doc.email is string && doc.email.size() <= 160;
     }
 
+    function isValidStaffDoctorsList(list) {
+      return list is list
+        && list.size() >= 1
+        && list.size() <= 15
+        && isValidStaffDoctor(list[0])
+        && (list.size() < 2 || isValidStaffDoctor(list[1]))
+        && (list.size() < 3 || isValidStaffDoctor(list[2]))
+        && (list.size() < 4 || isValidStaffDoctor(list[3]))
+        && (list.size() < 5 || isValidStaffDoctor(list[4]))
+        && (list.size() < 6 || isValidStaffDoctor(list[5]))
+        && (list.size() < 7 || isValidStaffDoctor(list[6]))
+        && (list.size() < 8 || isValidStaffDoctor(list[7]))
+        && (list.size() < 9 || isValidStaffDoctor(list[8]))
+        && (list.size() < 10 || isValidStaffDoctor(list[9]))
+        && (list.size() < 11 || isValidStaffDoctor(list[10]))
+        && (list.size() < 12 || isValidStaffDoctor(list[11]))
+        && (list.size() < 13 || isValidStaffDoctor(list[12]))
+        && (list.size() < 14 || isValidStaffDoctor(list[13]))
+        && (list.size() < 15 || isValidStaffDoctor(list[14]));
+    }
+
     function isValidQuestion(q) {
       return q is map
         && q.size() == 5
@@ -173,6 +194,27 @@ service cloud.firestore {
         && q.required is bool;
     }
 
+    function isValidQuestionList(list) {
+      return list is list
+        && list.size() >= 1
+        && list.size() <= 15
+        && isValidQuestion(list[0])
+        && (list.size() < 2 || isValidQuestion(list[1]))
+        && (list.size() < 3 || isValidQuestion(list[2]))
+        && (list.size() < 4 || isValidQuestion(list[3]))
+        && (list.size() < 5 || isValidQuestion(list[4]))
+        && (list.size() < 6 || isValidQuestion(list[5]))
+        && (list.size() < 7 || isValidQuestion(list[6]))
+        && (list.size() < 8 || isValidQuestion(list[7]))
+        && (list.size() < 9 || isValidQuestion(list[8]))
+        && (list.size() < 10 || isValidQuestion(list[9]))
+        && (list.size() < 11 || isValidQuestion(list[10]))
+        && (list.size() < 12 || isValidQuestion(list[11]))
+        && (list.size() < 13 || isValidQuestion(list[12]))
+        && (list.size() < 14 || isValidQuestion(list[13]))
+        && (list.size() < 15 || isValidQuestion(list[14]));
+    }
+
     function isValidPortalQuestionSnapshot(q) {
       return q is map
         && q.keys().hasAll(['id', 'prompt', 'fieldKey', 'required'])
@@ -181,6 +223,17 @@ service cloud.firestore {
         && q.prompt is string && q.prompt.size() >= 1 && q.prompt.size() <= 300
         && q.fieldKey in ['feeling', 'concernsForDoctor', 'completedCareTasks', 'contactRequested', 'additionalNotes']
         && q.required is bool;
+    }
+
+    function isValidPortalQuestionSnapshotList(list) {
+      return list is list
+        && list.size() >= 1
+        && list.size() <= 5
+        && isValidPortalQuestionSnapshot(list[0])
+        && (list.size() < 2 || isValidPortalQuestionSnapshot(list[1]))
+        && (list.size() < 3 || isValidPortalQuestionSnapshot(list[2]))
+        && (list.size() < 4 || isValidPortalQuestionSnapshot(list[3]))
+        && (list.size() < 5 || isValidPortalQuestionSnapshot(list[4]));
     }
 
     // -------------------------------------------------------------------------
@@ -263,9 +316,9 @@ service cloud.firestore {
         && (!('timezone' in data) || isValidClinicTimezone(data.timezone))
         && (!('reminderLeadTimes' in data) || isValidReminderLeadTimes(data.reminderLeadTimes))
         && isValidPrimaryDoctor(data.primaryDoctor)
-        && data.staffDoctors is list && data.staffDoctors.size() >= 1 && data.staffDoctors.size() <= 15 && isValidStaffDoctor(data.staffDoctors[0])
+        && isValidStaffDoctorsList(data.staffDoctors)
         && isValidClinicNotifications(data.notifications)
-        && data.questionnaire is list && data.questionnaire.size() >= 1 && data.questionnaire.size() <= 15 && isValidQuestion(data.questionnaire[0])
+        && isValidQuestionList(data.questionnaire)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -645,8 +698,7 @@ service cloud.firestore {
         && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
         && data.appointmentDate is string && data.appointmentDate.size() >= 8 && data.appointmentDate.size() <= 20
         && data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 120
-        && data.questionnaire is list && data.questionnaire.size() >= 1 && data.questionnaire.size() <= 5
-        && isValidPortalQuestionSnapshot(data.questionnaire[0])
+        && isValidPortalQuestionSnapshotList(data.questionnaire)
         && data.status in ['Created', 'Submitted', 'Revoked']
         && data.expiresAt is timestamp
         && data.createdAt is timestamp
@@ -682,8 +734,7 @@ service cloud.firestore {
         && data.createdAtLabel is string && data.createdAtLabel.size() >= 4 && data.createdAtLabel.size() <= 40
         && isValidId(data.createdByUid)
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
-        && data.questionnaire is list && data.questionnaire.size() >= 1 && data.questionnaire.size() <= 5
-        && isValidPortalQuestionSnapshot(data.questionnaire[0])
+        && isValidPortalQuestionSnapshotList(data.questionnaire)
         && (!('submittedAtLabel' in data) || (data.submittedAtLabel is string && data.submittedAtLabel.size() >= 4 && data.submittedAtLabel.size() <= 40))
         && (!('submissionId' in data) || isValidId(data.submissionId))
         && (!('revokedAtLabel' in data) || (data.revokedAtLabel is string && data.revokedAtLabel.size() >= 4 && data.revokedAtLabel.size() <= 40))
@@ -1434,8 +1485,10 @@ service cloud.firestore {
       // while direct client create, update, and delete are strictly denied to prevent
       // forging delivery outcomes via direct Firestore REST/SDK writes.
       match /reminderDeliveryLogs/{logId} {
-        allow get: if isValidId(clinicId) && isValidId(logId) && isClinicMember(clinicId);
-        allow list: if isValidId(clinicId) && isClinicMember(clinicId);
+        allow get: if isValidId(clinicId) && isValidId(logId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
+        // Require document-level clinicId equality on list queries as well (paired with the
+        // explicit clinicId filter in listClinicReminderLogs and the clinicId+createdAt index).
+        allow list: if isValidId(clinicId) && isClinicMember(clinicId) && existing().clinicId == clinicId;
         allow create, update, delete: if false;
       }
 

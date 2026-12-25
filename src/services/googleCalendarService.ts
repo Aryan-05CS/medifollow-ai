@@ -243,15 +243,12 @@ export function buildFollowUpEventDraft(
   const end = addMinutesToDateTime(appointment.date, startTime, 30);
   const noteLines = [
     `MediFollow AI Follow-Up (${appointment.type})`,
-    `Patient: ${appointment.patientName}`,
-    `Clinician: ${appointment.doctorName}`,
-    appointment.notes ? `Notes: ${appointment.notes}` : '',
-    '',
-    'Prototype clinic coordination record. Do not store sensitive clinical details here.',
-  ].filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== ''));
+    appointment.doctorName ? `Clinician: ${appointment.doctorName}` : '',
+    'Clinic coordination block. Do not include patient names, contact details, or medical notes in Google Calendar.',
+  ].filter(Boolean);
 
   return {
-    summary: `${appointment.type}: ${appointment.patientName}`,
+    summary: `MediFollow Follow-Up: ${appointment.type}`,
     description: noteLines.join('\n'),
     location: clinicLocation?.trim() || '',
     startDate: appointment.date,

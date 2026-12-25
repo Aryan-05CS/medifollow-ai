@@ -833,14 +833,15 @@ export const GoogleCalendarView: React.FC<GoogleCalendarViewProps> = ({
                   rows={3}
                   value={editor.description}
                   onChange={(e) => setEditor({ ...editor, description: e.target.value })}
-                  placeholder="Avoid including sensitive patient medical details."
+                  placeholder="Avoid patient names, contact details, or medical information."
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 resize-none"
                 />
               </div>
 
               <p className="text-[11px] text-slate-500">
-                Time zone: <span className="font-mono">{clinicTimezone}</span>. You will be
-                asked to confirm before saving to Google Calendar.
+                Time zone: <span className="font-mono">{clinicTimezone}</span>. Avoid patient
+                names, phone numbers, emails, or clinical notes in event titles or descriptions.
+                You will be asked to confirm before saving to Google Calendar.
               </p>
             </div>
 

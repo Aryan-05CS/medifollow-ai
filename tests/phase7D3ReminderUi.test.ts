@@ -680,6 +680,19 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           },
         };
       }
+      if (call.url.endsWith('/clinics/clinic-1')) {
+        return {
+          status: 200,
+          body: {
+            name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1',
+            fields: {
+              clinicId: { stringValue: 'clinic-1' },
+              clinicName: { stringValue: 'Clinic 1' },
+              ownerUid: { stringValue: 'clinician-uid-1' },
+            },
+          },
+        };
+      }
       return { status: 404, body: { error: { message: 'Not found' } } };
     };
 
@@ -1170,11 +1183,11 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
       'Direct client read and write to reminderRetryReservations must be denied in firestore.rules'
     );
 
-    // Rule 3: reminderDeliveryLogs preserves clinic-member get/list and denies client create, update, and delete
+    // Rule 3: reminderDeliveryLogs preserves clinic-member get/list (with clinicId check on both get and list) and denies client create, update, and delete
     assert.match(
       rulesContent,
-      /match \/reminderDeliveryLogs\/\{logId\}[\s\S]*allow get: if isValidId\(clinicId\) && isValidId\(logId\) && isClinicMember\(clinicId\);[\s\S]*allow list: if isValidId\(clinicId\) && isClinicMember\(clinicId\);[\s\S]*allow create, update, delete: if false;/,
-      'reminderDeliveryLogs must allow clinic-member get/list (without logId check on list) and deny client create, update, and delete in firestore.rules'
+      /match \/reminderDeliveryLogs\/\{logId\}[\s\S]*allow get: if isValidId\(clinicId\) && isValidId\(logId\) && isClinicMember\(clinicId\) && existing\(\)\.clinicId == clinicId;[\s\S]*allow list: if isValidId\(clinicId\) && isClinicMember\(clinicId\) && existing\(\)\.clinicId == clinicId;[\s\S]*allow create, update, delete: if false;/,
+      'reminderDeliveryLogs must allow clinic-member get/list (with clinicId match on both get and list) and deny client create, update, and delete in firestore.rules'
     );
   });
 
@@ -1558,7 +1571,11 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           status: 200,
           body: {
             name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1',
-            fields: { clinicId: { stringValue: 'clinic-1' }, clinicName: { stringValue: 'Clinic 1' } },
+            fields: {
+              clinicId: { stringValue: 'clinic-1' },
+              clinicName: { stringValue: 'Clinic 1' },
+              ownerUid: { stringValue: 'clinician-uid-1' },
+            },
           },
         };
       }
@@ -2162,6 +2179,19 @@ describe('MediFollow AI Phase 7D.3.2: Reminder Delivery UI and Safe Retry (Optio
           body: {
             name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1/members/clinician-uid-1',
             fields: { uid: { stringValue: 'clinician-uid-1' }, status: { stringValue: memberStatus } },
+          },
+        };
+      }
+      if (call.url.endsWith('/clinics/clinic-1')) {
+        return {
+          status: 200,
+          body: {
+            name: 'projects/test-project/databases/test-db/documents/clinics/clinic-1',
+            fields: {
+              clinicId: { stringValue: 'clinic-1' },
+              clinicName: { stringValue: 'Clinic 1' },
+              ownerUid: { stringValue: 'clinician-uid-1' },
+            },
           },
         };
       }

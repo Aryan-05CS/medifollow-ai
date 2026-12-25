@@ -72,6 +72,7 @@ export interface PortalAppDependencies {
   reminderAdapter?: ReminderDeliveryAdapter;
   retryManager?: InMemoryRetryManager;
   verifyIdToken?: (idToken: string) => Promise<VerifiedClinicianToken>;
+  isProduction?: boolean;
   limiters?: {
     clinicActionLimiter?: SlidingWindowRateLimiter;
     publicSessionIpLimiter?: SlidingWindowRateLimiter;
@@ -92,6 +93,43 @@ function sendRateLimitExceeded(res: express.Response, retryAfterSeconds: number)
   });
 }
 
+export function redactServerLogText(raw: string, maxLength = 240): string {
+  const sanitized = raw
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g, '[REDACTED_JWT]')
+    .replace(
+      /((?:password|passcode|id_?token|access_?token|refresh_?token|api_?key|authorization|secret)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
+    .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, '[REDACTED_PHONE]')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+
+  if (sanitized.length <= maxLength) return sanitized;
+  return `${sanitized.slice(0, maxLength)}...`;
+}
+
+export function buildContentSecurityPolicy(isProduction: boolean): string {
+  const directives = [
+    "default-src 'self'",
+    isProduction
+      ? "script-src 'self' https://apis.google.com"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob: https://lh3.googleusercontent.com",
+    isProduction
+      ? "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://accounts.google.com https://fonts.googleapis.com https://fonts.gstatic.com"
+      : "connect-src 'self' ws: wss: https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://accounts.google.com https://fonts.googleapis.com https://fonts.gstatic.com",
+    "frame-src 'self' https://*.firebaseapp.com https://*.web.app https://accounts.google.com",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ];
+  return directives.join('; ');
+}
+
 function handlePortalRouteError(res: express.Response, err: unknown) {
   if (err instanceof PortalServiceError) {
     return res.status(err.statusCode).json({
@@ -100,9 +138,16 @@ function handlePortalRouteError(res: express.Response, err: unknown) {
     });
   }
 
-  // Log only safe error summary (never headers, tokens, keys, or request bodies)
-  const safeMsg = err instanceof Error ? err.message : 'Unknown error';
-  console.error('Portal API error:', safeMsg);
+  // Log only safe error summary (never headers, tokens, keys, emails, or request bodies)
+  const safeName =
+    err instanceof Error && /^[a-zA-Z0-9_]{1,64}$/.test(err.name) ? err.name : 'Error';
+  const rawCode =
+    err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  const safeCode = /^[a-zA-Z0-9_/-]{1,64}$/.test(rawCode) ? rawCode : 'UNKNOWN_ERROR';
+  const safeMsg = redactServerLogText(err instanceof Error ? err.message : 'Unknown error');
+  console.error('Portal API error:', safeName, safeCode, safeMsg);
   return res.status(500).json({
     code: 'INTERNAL_ERROR',
     error: 'Unable to process request right now.',
@@ -115,6 +160,8 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
 
 export function createPortalApp(deps: PortalAppDependencies = {}): express.Express {
   const restClient = deps.restClient ?? defaultRestClient;
+  const isProduction = deps.isProduction ?? process.env.NODE_ENV === 'production';
+  const cspHeaderValue = buildContentSecurityPolicy(isProduction);
   // Starter Tier compatibility: omit checkRevoked=true because token revocation checks
   // require IAM + Identity Toolkit API access that is unavailable on Google-hosted
   // Starter Tier projects (verified in Phase 8A: auth/internal-error on project 930165755703).
@@ -150,12 +197,23 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
     new SlidingWindowRateLimiter({ windowMs: 15 * 60 * 1000, maxRequests: 20 });
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Security headers for all routes and APIs (placed before body parser so 400/413 responses carry headers)
-  app.use((_req, res, next) => {
+  // Security headers for all routes and APIs (placed before body parser so 400/413 responses carry headers).
+  // NOTE: frame-ancestors is intentionally omitted pending exact Google AI Studio preview parent origin verification
+  // so the embedded preview iframe is not blocked.
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', cspHeaderValue);
+    const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if (isProduction && (req.secure || forwardedProto === 'https')) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
@@ -203,6 +261,12 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
       return next(err);
     }
   );
+
+  // Minimal unauthenticated liveness check (does not touch Firestore or expose config/secrets)
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({ ok: true });
+  });
 
   interface AuthenticatedClinician {
     uid: string;
@@ -1220,6 +1284,15 @@ export function createPortalApp(deps: PortalAppDependencies = {}): express.Expre
     }
   });
 
+  // Return structured JSON 404 for unknown /api/* routes before Vite/SPA wildcard fallbacks
+  app.use('/api', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(404).json({
+      code: 'API_ROUTE_NOT_FOUND',
+      error: 'API route not found.',
+    });
+  });
+
   return app;
 }
 
@@ -1253,7 +1326,8 @@ const isDirectExecution =
 
 if (isDirectExecution) {
   startServer().catch((err) => {
-    console.error('Failed to start server:', err instanceof Error ? err.message : String(err));
+    const safeMsg = redactServerLogText(err instanceof Error ? err.message : String(err));
+    console.error('Failed to start server:', safeMsg);
     process.exit(1);
   });
 }

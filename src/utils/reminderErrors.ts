@@ -25,6 +25,8 @@ const SAFE_REMINDER_ERROR_MESSAGES: Record<string, string> = {
     'Invalid reservation resolution selected. Choose either "Stale" or "Interrupted".',
   RESERVATION_ALREADY_COMPLETED:
     'This reservation has already completed and cannot be marked stale or interrupted.',
+  RESERVATION_ALREADY_RESOLVED:
+    'This reservation has already been resolved and cannot be modified again.',
   RESERVATION_NOT_FOUND:
     'This in-memory reservation could not be found. It may have cleared after a server restart—refresh delivery history.',
   UNAUTHENTICATED:
@@ -35,6 +37,8 @@ const SAFE_REMINDER_ERROR_MESSAGES: Record<string, string> = {
     'Active clinic membership is required to access or manage reminders for this clinic.',
   FORBIDDEN_CLINIC_MEMBER:
     'Active clinic membership is required to access or manage reminders for this clinic.',
+  FORBIDDEN_CLINIC_OWNER:
+    'Only the clinic owner can resolve stale or interrupted reminder reservations.',
   CROSS_CLINIC_FORBIDDEN:
     'Access denied: this reminder record belongs to a different clinic.',
   PATIENT_ARCHIVED:
